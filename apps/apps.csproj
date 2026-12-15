@@ -7,6 +7,7 @@
         <AssemblyName>apps</AssemblyName>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
         <PublishAot>true</PublishAot>
         <!-- Self-contained only when publishing for a specific RID (always the case for publish.sh / release.yml).
              Without a RID (e.g. a plain `dotnet build` or a test-project reference) the output stays
