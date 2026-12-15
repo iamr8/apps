@@ -37,4 +37,11 @@ public interface IScanner
     IAsyncEnumerable<DiscoveredApp> ScanAsync(CancellationToken cancellationToken = default);
 
     IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the key that names where <paramref name="record"/>'s latest version comes from, so its
+    /// check result can be cached between runs. <see langword="null"/> means "do not cache this app".
+    /// The key must never contain the installed version.
+    /// </summary>
+    string? GetCacheKey(AppRecord record) => null;
 }

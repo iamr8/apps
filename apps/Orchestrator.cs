@@ -74,7 +74,7 @@ public sealed class Orchestrator(
             }
         }
 
-        var (totalChecked, totalUpdates, errors) = await checker.CheckAsync(resolved, cancellationToken).ConfigureAwait(false);
+        var (totalChecked, totalUpdates, errors) = await checker.CheckAsync(resolved, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         // TODO: run the OSV security audit stage over `resolved` here once wired.
 

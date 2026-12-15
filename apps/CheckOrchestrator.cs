@@ -15,14 +15,22 @@ namespace apps;
 /// Results print to the terminal as each check completes — no waiting for
 /// the full batch.
 /// </summary>
-public sealed class CheckOrchestrator(IEnumerable<IScanner> scanners, LiveProgressRenderer renderer, ILogger<CheckOrchestrator> logger)
+public sealed class CheckOrchestrator(
+    IEnumerable<IScanner> scanners,
+    CheckCache cache,
+    LiveProgressRenderer renderer,
+    ILogger<CheckOrchestrator> logger)
 {
     /// <summary>
     /// Groups apps by update method, fans out all checkers concurrently, applies results
     /// back to the <see cref="AppRecord"/> objects in-memory, and streams progress to the terminal.
-    /// Returns a (total, updates, errors) summary tuple.
+    /// Returns a (total, updates, errors) summary tuple. With <paramref name="refresh"/>, fresh cache
+    /// entries are ignored and every cacheable app is checked over the network.
     /// </summary>
-    public async Task<(int Total, int Updates, int Errors)> CheckAsync(IReadOnlyList<AppRecord> apps, CancellationToken cancellationToken = default)
+    public async Task<(int Total, int Updates, int Errors)> CheckAsync(
+        IReadOnlyList<AppRecord> apps,
+        bool refresh = false,
+        CancellationToken cancellationToken = default)
     {
         var appGroups = new List<(IScanner Scanner, AppRecord[] Apps)>();
         foreach (var scanner in scanners)
@@ -53,7 +61,7 @@ public sealed class CheckOrchestrator(IEnumerable<IScanner> scanners, LiveProgre
         // bounded channel. A slow scanner (e.g. per-cask Homebrew lookups) no longer blocks the
         // others, and all mutation of the counters/list happens on the single reader below.
         await foreach (var (app, error) in appGroups.WhenAll<(IScanner Scanner, AppRecord[] Apps), (AppRecord App, bool Error)>(
-                           onPublication: RunCheckGroupAsync,
+                           onPublication: (group, writer, token) => RunCheckGroupAsync(group, refresh, writer, token),
                            cancellationToken: cancellationToken))
         {
             total++;
@@ -87,16 +95,72 @@ public sealed class CheckOrchestrator(IEnumerable<IScanner> scanners, LiveProgre
         return (total, updates, errors);
     }
 
+    /// <summary>
+    /// Answers fresh cache hits without the scanner, checks the rest, records successful results,
+    /// and falls back to a cached value when a check fails.
+    /// </summary>
     private async Task RunCheckGroupAsync(
         (IScanner Scanner, AppRecord[] Apps) group,
+        bool refresh,
         ChannelWriter<(AppRecord App, bool Error)> writer,
         CancellationToken cancellationToken)
     {
         renderer.RenderCheckActive(group.Scanner.Name);
 
-        await foreach (var result in group.Scanner.CheckAsync(group.Apps, cancellationToken).ConfigureAwait(false))
+        var keys = new Dictionary<AppRecord, string>();
+        var misses = new List<AppRecord>(group.Apps.Length);
+        foreach (var app in group.Apps)
         {
-            await writer.WriteAsync(result, cancellationToken).ConfigureAwait(false);
+            var key = group.Scanner.GetCacheKey(app);
+            if (key is null)
+            {
+                misses.Add(app);
+                continue;
+            }
+
+            key = $"{group.Scanner.Name}|{key}";
+            keys[app] = key;
+
+            var (state, entry) = cache.Lookup(key);
+            if (!refresh && state == CacheState.Fresh)
+            {
+                ApplyCached(app, entry!, stale: false);
+                await writer.WriteAsync((app, false), cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            misses.Add(app);
         }
+
+        if (misses.Count == 0)
+        {
+            return;
+        }
+
+        await foreach (var (app, error) in group.Scanner.CheckAsync(misses.ToArray(), cancellationToken).ConfigureAwait(false))
+        {
+            if (keys.TryGetValue(app, out var key))
+            {
+                if (!error)
+                {
+                    cache.Record(key, app.App.LatestVersion, app.App.LatestBuildNumber, app.App.Description);
+                }
+                else if (cache.Lookup(key).Entry is { } fallback)
+                {
+                    ApplyCached(app, fallback, stale: true);
+                }
+            }
+
+            await writer.WriteAsync((app, error), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static void ApplyCached(AppRecord app, CachedCheck entry, bool stale)
+    {
+        app.App.LatestVersion = entry.Latest;
+        app.App.LatestBuildNumber = entry.LatestBuild;
+        app.App.Description ??= entry.Description;
+        app.CheckedAt = entry.CheckedAt;
+        app.IsStale = stale;
     }
 }
