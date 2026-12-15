@@ -63,7 +63,7 @@ public static class SerilogConfigurator
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 30,
                 restrictedToMinimumLevel: LogEventLevel.Verbose,
-                shared: false,
+                shared: true,
                 flushToDiskInterval: TimeSpan.FromSeconds(2))
             .MinimumLevel.Verbose()
             .CreateLogger();
