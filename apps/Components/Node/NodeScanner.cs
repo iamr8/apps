@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -67,6 +68,10 @@ public sealed class NodeScanner(IProcessRunner runner, IHttpClientFactory httpCl
     }
 
     /// <inheritdoc/>
+    /// <inheritdoc/>
+    public string? GetCacheKey(AppRecord record) =>
+        record.App.Attribute.HasFlag(AppAttribute.Sdk) ? null : $"npm|{record.App.UpdateInfo ?? record.App.PackageId ?? record.App.Name}";
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (apps.Length == 0)
@@ -142,13 +147,15 @@ public sealed class NodeScanner(IProcessRunner runner, IHttpClientFactory httpCl
         var path = BuildRegistryPath(packageName);
 
         using var response = await client.GetAsync(path, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        if (response.StatusCode == HttpStatusCode.NotFound)
         {
             logger.LogDebug("npm registry returned {Status} for {Package}",
                 response.StatusCode,
                 packageName);
             return null;
         }
+
+        response.EnsureSuccessStatusCode();
 
         var info = await response.Content
             .ReadFromJsonAsync(NodeJsonContext.Default.NpmPackageLatest, cancellationToken)

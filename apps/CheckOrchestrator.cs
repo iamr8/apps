@@ -141,7 +141,7 @@ public sealed class CheckOrchestrator(
         {
             if (keys.TryGetValue(app, out var key))
             {
-                if (!error)
+                if (!error && !app.CheckFailed)
                 {
                     cache.Record(key, app.App.LatestVersion, app.App.LatestBuildNumber, app.App.Description);
                 }

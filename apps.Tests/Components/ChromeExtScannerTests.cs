@@ -201,6 +201,16 @@ public sealed class ChromeExtScannerTests
         await Assert.That(handler.Requests).IsEmpty();
     }
 
+    [Test]
+    public async Task GetCacheKey_NamesTheExtensionIdAndSkipsUnknownIds()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+
+        await Assert.That(keys.GetCacheKey(ExtensionRecord(scanner, "cjpalhdlnbpafiamejdnhcphjbkeiagm", "1.0.0"))).IsEqualTo("cjpalhdlnbpafiamejdnhcphjbkeiagm");
+        await Assert.That(keys.GetCacheKey(ExtensionRecord(scanner, null, "1.0.0"))).IsNull();
+    }
+
     private static ChromeExtScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new StubHttpClientFactory(handler), NullLogger<ChromeExtScanner>.Instance);
 

@@ -69,6 +69,9 @@ public sealed class ChromeExtScanner(IHttpClientFactory httpClientFactory, ILogg
         }
     }
 
+    /// <inheritdoc/>
+    public string? GetCacheKey(AppRecord record) => record.App.PackageId;
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (apps.Length == 0)

@@ -164,6 +164,23 @@ public sealed class CheckOrchestratorTests
     }
 
     [Test]
+    public async Task CheckAsync_UncheckedResult_IsNotCached()
+    {
+        // Breaks if a result the scanner marks as unchecked is recorded: a fresh hit cannot restore that mark.
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = CachingScanner(record =>
+        {
+            record.CheckFailed = true;
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(cache.Lookup("S|app").State).IsEqualTo(CacheState.Missing);
+    }
+
+    [Test]
     public async Task CheckAsync_ErrorWithStaleEntry_UsesStaleValueAndKeepsItsTime()
     {
         // Breaks if a failed check drops the stale fallback, hides the error, or stamps a new time.
