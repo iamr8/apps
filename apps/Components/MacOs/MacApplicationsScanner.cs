@@ -146,6 +146,43 @@ public sealed partial class MacApplicationsScanner(
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Follows the order of <c>CheckAppAsync</c>. An app with no update method of its own is looked
+    /// up as a Homebrew cask, so its key is the path and bundle id that cask lookup derives from.
+    /// Apps whose latest version came from local Homebrew or softwareupdate data cost no request.
+    /// </remarks>
+    public string? GetCacheKey(AppRecord record)
+    {
+        var app = record.App;
+        if (app.LatestVersion is not null || app.Attribute.HasFlag(AppAttribute.PwaApp))
+        {
+            return null;
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.HomebrewCask) || app.Attribute.HasFlag(AppAttribute.HomebrewFormula))
+        {
+            return $"cask|{app.Path}|{app.BundleId}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.SparkleFeed))
+        {
+            return $"sparkle|{app.UpdateInfo}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.ElectronApp) && !app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            return $"electron|{app.UpdateInfo}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            return $"itunes|{app.BundleId}";
+        }
+
+        return $"cask|{app.Path}|{app.BundleId}";
+    }
+
     /// <summary>
     /// Checks apps that share a name: first by their own update method, then through Homebrew only when
     /// none of them resolved. Each group runs on its own, so a slow feed holds back only its own group.

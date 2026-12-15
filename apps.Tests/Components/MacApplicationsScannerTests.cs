@@ -433,6 +433,39 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task GetCacheKey_NamesTheUpdateSourceOfEachCheckPath()
+    {
+        // Breaks if a key misses its source (two apps would share a result) or if an app already
+        // resolved at scan time is cached.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+        var sparkle = SparkleRecord(scanner, "Widget", "https://x.test/appcast.xml", installed: "5.0");
+        var appStore = AppStoreRecord(scanner, "Pages", "com.apple.iWork.Pages", installed: "14.0");
+        var cask = CaskRecord(scanner, "ChatGPT", path: "/Applications/ChatGPT.app", installed: "1.4.0");
+        cask.App.BundleId = "com.openai.chat";
+        var electron = new AppRecord(new DiscoveredApp(scanner, "Bruno", new AppIdentifier("Application", "Application"), AppKind.App)
+        {
+            InstalledVersion = "2.0",
+            UpdateInfo = "github:usebruno/bruno",
+            Attribute = AppAttribute.App | AppAttribute.ElectronApp,
+        });
+        var manual = new AppRecord(ScannedBundle(scanner, "Tool", path: "/Applications/Tool.app", installed: "1.0"));
+        var brewFormula = new AppRecord(new DiscoveredApp(scanner, "jq", new AppIdentifier("Application", "Library", "Formula"), AppKind.Package)
+        {
+            InstalledVersion = "1.7",
+            LatestVersion = "1.7.1",
+            Attribute = AppAttribute.Library | AppAttribute.HomebrewFormula,
+        });
+
+        await Assert.That(keys.GetCacheKey(sparkle)).IsEqualTo("sparkle|https://x.test/appcast.xml");
+        await Assert.That(keys.GetCacheKey(appStore)).IsEqualTo("itunes|com.apple.iWork.Pages");
+        await Assert.That(keys.GetCacheKey(cask)).IsEqualTo("cask|/Applications/ChatGPT.app|com.openai.chat");
+        await Assert.That(keys.GetCacheKey(electron)).IsEqualTo("electron|github:usebruno/bruno");
+        await Assert.That(keys.GetCacheKey(manual)).IsEqualTo("cask|/Applications/Tool.app|");
+        await Assert.That(keys.GetCacheKey(brewFormula)).IsNull();
+    }
+
+    [Test]
     public async Task CheckAsync_HomebrewCask_NotFound_LeavesUnresolvedWithoutError()
     {
         var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.NotFound);
