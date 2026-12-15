@@ -171,4 +171,56 @@ public sealed class CheckCacheTests
         await Assert.That(Directory.GetFiles(_dir)).IsEquivalentTo(new[] { _file });
         await Assert.That(await File.ReadAllTextAsync(_file)).DoesNotContain("old content");
     }
+
+    [Test]
+    public async Task RecordAndLookup_FromManyThreadsAtOnce_LoseNoEntry()
+    {
+        // Breaks if the entry map is touched without the lock: concurrent check groups record and look up together.
+        const int threads = 16, keysPerThread = 500;
+        var cache = new CheckCache(_file, "1.0.0", new FakeTimeProvider(Start));
+
+        await Task.WhenAll(Enumerable.Range(0, threads).Select(t => Task.Run(() =>
+        {
+            for (var i = 0; i < keysPerThread; i++)
+            {
+                cache.Record($"t{t}-k{i}", $"{t}.{i}", null, null);
+                cache.Lookup($"t{(t + 1) % threads}-k{i}");
+            }
+        })));
+
+        var wrong = Enumerable.Range(0, threads)
+            .SelectMany(t => Enumerable.Range(0, keysPerThread).Select(i => (Key: $"t{t}-k{i}", Expected: $"{t}.{i}")))
+            .Count(k => cache.Lookup(k.Key) is not (CacheState.Fresh, { } entry) || entry.Latest != k.Expected);
+        await Assert.That(wrong).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SaveAsync_FromManyRunsAtOnce_LeavesOneCompleteFile()
+    {
+        // Breaks if a save writes the file in place: parallel runs would leave a torn or mixed file.
+        const int writers = 8, rounds = 20, entriesPerWriter = 200;
+        var clock = new FakeTimeProvider(Start);
+
+        for (var round = 0; round < rounds; round++)
+        {
+            await Task.WhenAll(Enumerable.Range(0, writers).Select(w => Task.Run(async () =>
+            {
+                var cache = new CheckCache(_file, "1.0.0", clock);
+                for (var i = 0; i < entriesPerWriter; i++)
+                {
+                    cache.Record($"w{w}-k{i}", $"{round}.{i}", null, null);
+                }
+
+                await cache.SaveAsync();
+            })));
+
+            var reader = new CheckCache(_file, "1.0.0", clock);
+            await reader.LoadAsync();
+            var completeWriters = Enumerable.Range(0, writers)
+                .Count(w => Enumerable.Range(0, entriesPerWriter).All(i => reader.Lookup($"w{w}-k{i}").State == CacheState.Fresh));
+            await Assert.That(completeWriters).IsEqualTo(1);
+        }
+
+        await Assert.That(Directory.GetFiles(_dir)).IsEquivalentTo(new[] { _file });
+    }
 }
