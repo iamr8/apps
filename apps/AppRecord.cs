@@ -48,6 +48,11 @@ public sealed class AppRecord(DiscoveredApp app)
     /// </summary>
     public bool CheckFailed { get; set; }
 
+    /// <summary>
+    /// <see langword="true"/> when the check hid a failed lookup behind a normal result, so the result must not be cached.
+    /// </summary>
+    public bool SkipCache { get; set; }
+
     public List<AppRecord>? SubApps => App.SubApps?.Select(c => From(new KeyValuePair<string, DiscoveredApp>(c.Name, c))).ToList() ?? null;
 
     public DiscoveredApp App { get; init; } = app;

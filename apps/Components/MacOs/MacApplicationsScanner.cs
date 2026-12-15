@@ -923,7 +923,7 @@ public sealed partial class MacApplicationsScanner(
             // gate from Mac (the Mac App Store can install an older build), so resolve the real
             // Mac-installable version from the App Store product page rendered in Mac context.
             var macVersion = resp.TrackId > 0
-                ? await GetMacInstallableVersionAsync(resp.TrackId, cancellationToken).ConfigureAwait(false)
+                ? await GetMacInstallableVersionAsync(record, resp.TrackId, cancellationToken).ConfigureAwait(false)
                 : null;
 
             if (macVersion is not null)
@@ -947,6 +947,7 @@ public sealed partial class MacApplicationsScanner(
                 "iTunes lookup failed for {App}: {Message}",
                 record.App.Name,
                 ex.Message);
+            record.SkipCache = true;
             return true; // fail as "up-to-date" to avoid false positives on lookup failure, which is often transient and non-critical
         }
     }
@@ -955,9 +956,13 @@ public sealed partial class MacApplicationsScanner(
     /// Resolves the Mac-installable version of an iOS / iPad App Store app from its App Store
     /// product page rendered in Mac context (<c>?platform=mac</c>). The iTunes Search API only
     /// exposes the iOS version, which Apple may gate from Mac; the product page's most-recent
-    /// version reflects what the Mac App Store will actually install. Returns <c>null</c> on any failure.
+    /// version reflects what the Mac App Store will actually install. Returns <c>null</c> on any failure,
+    /// and marks a failed request on <paramref name="record"/> so the result is not cached.
     /// </summary>
-    private async Task<string?> GetMacInstallableVersionAsync(long trackId, CancellationToken cancellationToken)
+    private async Task<string?> GetMacInstallableVersionAsync(
+        AppRecord record,
+        long trackId,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -965,6 +970,7 @@ public sealed partial class MacApplicationsScanner(
             using var response = await client.GetAsync($"/us/app/id{trackId}?platform=mac", cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                record.SkipCache = true;
                 return null;
             }
 
@@ -974,6 +980,7 @@ public sealed partial class MacApplicationsScanner(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogDebug(ex, "Failed to fetch Mac App Store page for track {TrackId}", trackId);
+            record.SkipCache = true;
             return null;
         }
     }

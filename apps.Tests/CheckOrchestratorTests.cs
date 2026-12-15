@@ -181,6 +181,23 @@ public sealed class CheckOrchestratorTests
     }
 
     [Test]
+    public async Task CheckAsync_ResultMarkedSkipCache_IsNotCached()
+    {
+        // Breaks if a result that hides a failed lookup is recorded as a real answer.
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = CachingScanner(record =>
+        {
+            record.SkipCache = true;
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(cache.Lookup("S|app").State).IsEqualTo(CacheState.Missing);
+    }
+
+    [Test]
     public async Task CheckAsync_ErrorWithStaleEntry_UsesStaleValueAndKeepsItsTime()
     {
         // Breaks if a failed check drops the stale fallback, hides the error, or stamps a new time.

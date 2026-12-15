@@ -324,6 +324,48 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_AppStoreApp_LookupFails_LooksUpToDateButIsNotCacheable()
+    {
+        // Breaks if a failed iTunes lookup becomes an error (e0e1764 keeps it quiet) or becomes cacheable.
+        var handler = new StubHttpMessageHandler().WithStatus("/lookup", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Numbers", bundleId: "com.apple.iWork.Numbers", installed: "2.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.SkipCache).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_IosOnlyApp_StorePageFails_IsNotCacheable()
+    {
+        // Breaks if a failed App Store page request is cached as "no Mac version".
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/lookup", """{ "resultCount": 1, "results": [ { "kind": "software", "version": "5.0", "trackId": 123 } ] }""")
+            .WithStatus("/us/app/id123", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Game", bundleId: "com.example.game", installed: "4.0");
+
+        await Check(scanner, record);
+
+        await Assert.That(record.SkipCache).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_AppStoreApp_NoResults_IsCacheable()
+    {
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/lookup", """{ "resultCount": 0, "results": [] }""");
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Ghost", bundleId: "com.ghost.app", installed: "1.0.0");
+
+        await Check(scanner, record);
+
+        await Assert.That(record.SkipCache).IsFalse();
+    }
+
+    [Test]
     public async Task CheckAsync_SparkleFeed_NewerVersion_SetsLatestAndBuild()
     {
         const string feed = """
