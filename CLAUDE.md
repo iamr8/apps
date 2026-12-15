@@ -2,7 +2,8 @@
 
 `apps` is a macOS CLI tool (binary: **`apps`**) written in **.NET 11 (C#)** that discovers
 every installed application, SDK, runtime, developer tool, and library on a Mac and checks each one
-for available updates. All state is in-memory only — every run re-scans and re-checks from scratch.
+for available updates. Every run re-scans from scratch. The latest version found for each update source is cached
+in `~/.local/share/apps/cache.json` (see `adr/01-caching-design.md`); the outdated verdict is always computed live.
 
 ## Tech Stack
 
@@ -50,6 +51,7 @@ apps                        # scan + check for updates → display outdated apps
 apps --all | -a             # show all apps (outdated + up-to-date)
 apps --kind | -k <kind>     # show all apps of a specific kind
 apps --dry-run | -d         # scan only — show discovered apps without checking for updates
+apps --refresh | -r         # ignore cached update checks and check every app again
 apps --pin | -p <name>      # pin a package at its current version (suppresses update notifications)
 apps --unpin <name>         # remove a pin from a package
 apps --install              # install "apps" to /usr/local/bin so it can be run from anywhere

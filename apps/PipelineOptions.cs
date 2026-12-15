@@ -20,6 +20,11 @@ public sealed class PipelineOptions
     public bool DryRun { get; init; }
 
     /// <summary>
+    /// When <c>true</c>, ignore fresh cached update checks and check every app over the network.
+    /// </summary>
+    public bool Refresh { get; init; }
+
+    /// <summary>
     /// Package name to pin at its current version. <c>null</c> means no pin action.
     /// </summary>
     public string? PinPackage { get; init; }

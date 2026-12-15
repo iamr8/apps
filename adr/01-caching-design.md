@@ -1,7 +1,8 @@
 # Caching Layer - Design Discussion
 
-> Status: proposed, not yet implemented. This revision adds run measurements, a survey of the
-> current checkers, and a survey of how similar tools cache update checks.
+> Status: step 1 implemented (cache file, gate in `CheckOrchestrator`, `--refresh`, macOS app keys).
+> Step 2 (other scanners' keys, self-update cache) is open. This revision adds run measurements, a
+> survey of the current checkers, and a survey of how similar tools cache update checks.
 
 ## Goal
 

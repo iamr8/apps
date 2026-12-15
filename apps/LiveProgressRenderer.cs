@@ -1026,6 +1026,19 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     /// </summary>
     private static string BuildVersionCell(AppRecord record, int versionW, bool outdated)
     {
+        // A cached result shows its age after the version, when the cell has room for both.
+        var age = FormatCacheAge(record, DateTimeOffset.UtcNow);
+        if (age is not null && versionW - age.Length - 1 >= 12)
+        {
+            var styledAge = record.IsStale ? AnsiStyle.Yellow(age) : AnsiStyle.Dim(age);
+            return BuildVersionText(record, versionW - age.Length - 1, outdated) + " " + styledAge;
+        }
+
+        return BuildVersionText(record, versionW, outdated);
+    }
+
+    private static string BuildVersionText(AppRecord record, int versionW, bool outdated)
+    {
         var installed = (record.App.InstalledVersion ?? Dash).Trim().Split(',')[0];
 
         if (record.CheckFailed)
@@ -1049,6 +1062,27 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         var pad = new string(' ', Math.Max(0, versionW - rawLen));
 
         return AnsiStyle.Yellow(instPart) + AnsiStyle.Dim(arrow) + AnsiStyle.Green(latPart) + pad;
+    }
+
+    /// <summary>
+    /// Returns how old a cached check result is, such as <c>checked 3h ago</c>, or
+    /// <see langword="null"/> when this run checked the app over the network.
+    /// </summary>
+    internal static string? FormatCacheAge(AppRecord record, DateTimeOffset now)
+    {
+        if (record.CheckedAt is not { } checkedAt)
+        {
+            return null;
+        }
+
+        var age = now - checkedAt;
+        var ago = age.TotalHours < 1
+            ? $"{(int)age.TotalMinutes}m"
+            : age.TotalDays < 1
+                ? $"{(int)age.TotalHours}h"
+                : $"{(int)age.TotalDays}d";
+
+        return record.IsStale ? $"stale, checked {ago} ago" : $"checked {ago} ago";
     }
 
     private static string KindGroupLabel(AppKind kind) => kind.ToGroupLabel();
