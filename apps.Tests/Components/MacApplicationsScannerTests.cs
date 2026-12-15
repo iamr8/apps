@@ -480,6 +480,20 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_HomebrewCask_ServerError_ReportsError()
+    {
+        // Breaks if a failed Homebrew request reads as "no cask", which the cache would keep for hours.
+        var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = CaskRecord(scanner, "GhostCask", path: "/Applications/GhostCask.app", installed: "1.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsTrue();
+    }
+
+    [Test]
     public async Task CheckAsync_HomebrewCask_BundleTokenMisses_FallsBackToDisplayNameToken()
     {
         const string caskJson = """

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -1062,8 +1063,8 @@ public sealed partial class MacApplicationsScanner(
     /// <summary>
     /// Fetches a single cask by <paramref name="token"/> and returns its version only when the
     /// cask's artifacts resolve to <paramref name="record"/> (path / bundle id). Returns <c>null</c>
-    /// on any failure (network, 404, parse error) or when the cask installs a different bundle, so a
-    /// wrong-token collision is never misreported as this app's update.
+    /// on a 404, a parse error, or when the cask installs a different bundle, so a wrong-token
+    /// collision is never misreported as this app's update. Throws on any other failed request.
     /// </summary>
     private async Task<(string LatestVersion, string? Description)?> TryResolveCaskAsync(
         HttpClient client,
@@ -1074,6 +1075,11 @@ public sealed partial class MacApplicationsScanner(
         try
         {
             using var response = await client.GetAsync($"/api/cask/{token}.json", cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             var result = await JsonSerializer.DeserializeAsync(stream, MacOsApplicationsJsonContext.Default.BrewCaskRecord, cancellationToken).ConfigureAwait(false);
@@ -1142,9 +1148,9 @@ public sealed partial class MacApplicationsScanner(
 
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (JsonException ex)
         {
-            logger.LogDebug(ex, "Failed to fetch cask version from Homebrew API for '{Token}'", token);
+            logger.LogDebug(ex, "Failed to parse cask '{Token}' from Homebrew API", token);
             return null;
         }
     }
