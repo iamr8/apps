@@ -757,7 +757,7 @@ public sealed partial class MacApplicationsScanner(
                 response.EnsureSuccessStatusCode();
                 var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 var yaml = YamlReader.Parse(content);
-                latestVersion = yaml.GetString("version");
+                latestVersion = yaml?.GetString("version");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -789,7 +789,7 @@ public sealed partial class MacApplicationsScanner(
                 response.EnsureSuccessStatusCode();
                 var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 var yaml = YamlReader.Parse(content);
-                latestVersion = yaml.GetString("version");
+                latestVersion = yaml?.GetString("version");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

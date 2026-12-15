@@ -78,7 +78,7 @@ public sealed class OsvAuditChecker(IHttpClientFactory httpClientFactory, LivePr
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             var result = await JsonSerializer.DeserializeAsync(stream, OsvJsonContext.Default.OsvResultEntry, cancellationToken).ConfigureAwait(false);
-            if (result.Vulnerabilities is null || result.Vulnerabilities.Count == 0)
+            if (result?.Vulnerabilities is null || result.Vulnerabilities.Count == 0)
             {
                 await writer.WriteAsync(new AuditResult(record, []), cancellationToken).ConfigureAwait(false);
                 return;
@@ -284,7 +284,7 @@ public sealed class OsvAuditChecker(IHttpClientFactory httpClientFactory, LivePr
         }
 
         var matches = vuln.Affected
-            .Where(a => a.Package.Name == packageName && (ecosystem == "" || a.Package.Ecosystem == ecosystem))
+            .Where(a => a.Package is not null && a.Package.Name == packageName && (ecosystem == "" || a.Package.Ecosystem == ecosystem))
             .ToArray();
 
         if (matches.Length == 0)
@@ -302,9 +302,9 @@ public sealed class OsvAuditChecker(IHttpClientFactory httpClientFactory, LivePr
 
             // Walk events
             var vulnerable = false;
-            foreach (var range in affected.Ranges)
+            foreach (var range in affected.Ranges ?? [])
             {
-                foreach (var ev in range.Events)
+                foreach (var ev in range.Events ?? [])
                 {
                     if (ev.Introduced != null)
                     {
