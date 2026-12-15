@@ -92,6 +92,8 @@ public static class HttpClientRegistration
                         },
                         ShouldHandle = args => args.Outcome switch
                         {
+                            // An untrusted certificate (for example a router that intercepts DNS) never heals between attempts.
+                            { Exception: HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } } => PredicateResult.False(),
                             { Exception: HttpRequestException } => PredicateResult.True(),
                             { Exception: TaskCanceledException } => PredicateResult.True(),
                             { Result.StatusCode: HttpStatusCode.RequestTimeout } => PredicateResult.True(),
