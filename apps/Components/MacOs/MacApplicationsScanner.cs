@@ -47,6 +47,13 @@ public sealed partial class MacApplicationsScanner(
     /// </summary>
     internal Lazy<string[]> CaskTokenNames { get; init; } = new(LoadCaskTokenNames);
 
+    /// <summary>The Homebrew executable found by <see cref="IsAvailable"/>. Settable in tests to skip the filesystem probe.</summary>
+    internal string? BrewExecutablePath
+    {
+        get => _brewExecutablePath;
+        init => _brewExecutablePath = value;
+    }
+
     public string Name => "Application";
 
     /// <inheritdoc/>
@@ -88,6 +95,9 @@ public sealed partial class MacApplicationsScanner(
     /// <inheritdoc/>
     public async IAsyncEnumerable<DiscoveredApp> ScanAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        // Started first: it needs nothing from the app or Homebrew scan and can take seconds.
+        var softwareUpdates = ReadSoftwareUpdatesAsync(cancellationToken);
+
         await foreach (var app in EnumerateApps(cancellationToken))
         {
             _scannedApps[app.Name] = app;
@@ -99,7 +109,7 @@ public sealed partial class MacApplicationsScanner(
             yield return app;
         }
 
-        await foreach (var app in EnumerateSoftwareUpdates(cancellationToken))
+        foreach (var app in await softwareUpdates.ConfigureAwait(false))
         {
             yield return app;
         }
@@ -550,21 +560,18 @@ public sealed partial class MacApplicationsScanner(
     /// latency and gate the entire scan phase; the cached result is effectively instant and stays
     /// fresh because macOS scans on its own schedule.
     /// </remarks>
-    private async IAsyncEnumerable<DiscoveredApp> EnumerateSoftwareUpdates([EnumeratorCancellation] CancellationToken cancellationToken)
+    private async Task<DiscoveredApp[]> ReadSoftwareUpdatesAsync(CancellationToken cancellationToken)
     {
         const string swuPath = "/usr/sbin/softwareupdate";
         if (!File.Exists(swuPath))
         {
-            yield break;
+            return [];
         }
 
-        var result = await runner.RunAsync(swuPath, "--list --no-scan", cancellationToken);
+        var result = await runner.RunAsync(swuPath, "--list --no-scan", cancellationToken).ConfigureAwait(false);
         var output = result.StandardOutput + result.StandardError;
 
-        foreach (var (label, version) in ParseSoftwareUpdates(output))
-        {
-            yield return MakeSoftwareUpdateEntry(label, version);
-        }
+        return ParseSoftwareUpdates(output).Select(e => MakeSoftwareUpdateEntry(e.Label, e.Version)).ToArray();
     }
 
     /// <summary>

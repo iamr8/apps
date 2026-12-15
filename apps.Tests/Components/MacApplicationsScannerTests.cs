@@ -235,6 +235,31 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task ScanAsync_StartsSoftwareUpdateWithoutWaitingForHomebrew()
+    {
+        // Breaks if softwareupdate runs only after the Homebrew scan: brew info then times out
+        // waiting for softwareupdate to start.
+        var runner = new SoftwareUpdateOrderRunner();
+        var scanner = new MacApplicationsScanner(
+            new PlistReader(NullLogger<PlistReader>.Instance),
+            runner,
+            new StubHttpClientFactory(new StubHttpMessageHandler()),
+            NullLogger<MacApplicationsScanner>.Instance)
+        {
+            BrewExecutablePath = "/opt/homebrew/bin/brew",
+        };
+
+        var discovered = new List<DiscoveredApp>();
+        await foreach (var app in scanner.ScanAsync())
+        {
+            discovered.Add(app);
+        }
+
+        await Assert.That(runner.SoftwareUpdateStarted.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(discovered.Select(a => a.Name)).Contains("macOS Sequoia 15.5-24F74");
+    }
+
+    [Test]
     public async Task ParseBrewInfo_CommandFailed_ReturnsNull()
     {
         await Assert.That(MacApplicationsScanner.ParseBrewInfo("{}", success: false)).IsNull();
@@ -927,5 +952,38 @@ public sealed class MacApplicationsScannerTests
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Holds <c>brew info</c> until <c>softwareupdate</c> has started, so a scan that runs them one
+    /// after the other fails with a timeout instead of passing.
+    /// </summary>
+    private sealed class SoftwareUpdateOrderRunner : IProcessRunner
+    {
+        public TaskCompletionSource SoftwareUpdateStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
+        {
+            if (exe.EndsWith("softwareupdate", StringComparison.Ordinal))
+            {
+                SoftwareUpdateStarted.TrySetResult();
+                const string output = """
+                                      * Label: macOS Sequoia 15.5-24F74
+                                          Title: macOS Sequoia 15.5, Version: 15.5, Size: 3000000KiB, Recommended: YES,
+                                      """;
+                return new ProcessResult(0, output, string.Empty);
+            }
+
+            if (args.StartsWith("info ", StringComparison.Ordinal))
+            {
+                await SoftwareUpdateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                return new ProcessResult(0, """{ "formulae": [], "casks": [] }""", string.Empty);
+            }
+
+            return new ProcessResult(0, string.Empty, string.Empty);
+        }
+
+        public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
+            (await RunAsync(exe, args, cancellationToken)).StandardOutput;
     }
 }
