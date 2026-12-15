@@ -362,6 +362,52 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_HomebrewCask_DoesNotWaitForSlowFirstPassOfOtherApps()
+    {
+        // Breaks if the Homebrew lookups start only after every app's first pass ends:
+        // the cask result would then wait for the held Sparkle feed.
+        const string caskJson = """
+                               {
+                                 "token": "chatgpt",
+                                 "name": [ "ChatGPT" ],
+                                 "desc": "OpenAI app",
+                                 "version": "1.5.0",
+                                 "artifacts": [ { "app": [ "ChatGPT.app" ], "target": "/Applications/ChatGPT.app" } ]
+                               }
+                               """;
+        var release = new TaskCompletionSource();
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/api/cask/chatgpt.json", caskJson)
+            .WithHeld("/appcast.xml", release.Task);
+        var scanner = CreateScanner(handler);
+        var slow = SparkleRecord(scanner, "Widget", "https://stub.test/appcast.xml", installed: "5.0");
+        var cask = CaskRecord(scanner, "ChatGPT", path: "/Applications/ChatGPT.app", installed: "1.4.0");
+
+        var results = scanner.CheckAsync([slow, cask]).GetAsyncEnumerator();
+        var next = results.MoveNextAsync().AsTask();
+        try
+        {
+            var finished = await Task.WhenAny(next, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            await Assert.That(finished).IsSameReferenceAs(next);
+            await Assert.That(results.Current.App).IsSameReferenceAs(cask);
+            await Assert.That(cask.App.LatestVersion).IsEqualTo("1.5.0");
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (await next)
+            {
+                while (await results.MoveNextAsync())
+                {
+                }
+            }
+
+            await results.DisposeAsync();
+        }
+    }
+
+    [Test]
     public async Task CheckAsync_HomebrewCask_NotFound_LeavesUnresolvedWithoutError()
     {
         var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.NotFound);
