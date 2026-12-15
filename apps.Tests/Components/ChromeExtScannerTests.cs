@@ -136,6 +136,20 @@ public sealed class ChromeExtScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_WhenEndpointFails_ReportsError()
+    {
+        // Breaks if a failed request returns no result: the row then looks confirmed up to date.
+        var handler = new StubHttpMessageHandler().WithStatus(UpdatePath, HttpStatusCode.InternalServerError);
+        var scanner = CreateScanner(handler);
+        var record = ExtensionRecord(scanner, "cjpalhdlnbpafiamejdnhcphjbkeiagm", installed: "1.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsTrue();
+    }
+
+    [Test]
     public async Task CheckAsync_WhenUpToDate_NoUpdateAvailable()
     {
         var handler = new StubHttpMessageHandler().WithStatus(UpdatePath, HttpStatusCode.OK, UpdateXml("ok", "2.0.0"));
