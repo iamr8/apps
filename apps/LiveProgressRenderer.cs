@@ -988,7 +988,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     /// For sha256 digest-versioned artifacts (e.g. Docker), version ordering is meaningless —
     /// equality is the only relevant comparison, so <c>UpdateAvailable</c> is trusted directly.
     /// </summary>
-    private static bool IsEffectivelyOutdated(AppRecord record)
+    internal static bool IsEffectivelyOutdated(AppRecord record)
     {
         if (!record.UpdateAvailable)
         {
@@ -1015,7 +1015,8 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             return record.UpdateAvailable;
         }
 
-        return VersionComparer.Compare(installed, latest) < 0;
+        // IsNewer drops the ",<build>" part Homebrew casks add, which would otherwise be compared as text.
+        return VersionComparer.IsNewer(installed, latest);
     }
 
     /// <summary>
