@@ -138,8 +138,32 @@ public sealed class GoScannerTests
 
         var results = await Check(scanner, record);
 
-        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(results[0].Error).IsTrue();
         await Assert.That(record.App.LatestVersion).IsNull();
+    }
+
+    [Test]
+    public async Task CheckAsync_OnlyModules_DoesNotFetchGoReleases()
+    {
+        // Breaks if the Go release feed is fetched when no SDK record needs it.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/dl/", """[{ "version": "go1.22.4", "stable": true }]""")
+            .WithJson("/example.com/tool/@latest", """{ "Version": "v2.0.0" }""");
+        var scanner = CreateScanner(handler);
+
+        await Check(scanner, ModuleRecord(scanner, "tool", "example.com/tool", installed: "1.0.0"));
+
+        await Assert.That(handler.Requests.Select(u => u.AbsolutePath)).IsEquivalentTo(new[] { "/example.com/tool/@latest" });
+    }
+
+    [Test]
+    public async Task GetCacheKey_NamesTheSdkOrModulePath()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+
+        await Assert.That(keys.GetCacheKey(SdkRecord(scanner, installed: "1.22.0"))).IsEqualTo("sdk");
+        await Assert.That(keys.GetCacheKey(ModuleRecord(scanner, "tool", "example.com/tool", installed: "1.0.0"))).IsEqualTo("module|example.com/tool");
     }
 
     [Test]

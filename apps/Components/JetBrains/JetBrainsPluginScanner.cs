@@ -36,6 +36,12 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
     public OS SupportedOS => OS.MacOS | OS.Windows;
     public AppKind Kind => AppKind.Extension;
 
+    /// <summary>Sets the IDE data-dir-to-build map instead of reading it from disk. Test seam.</summary>
+    internal Dictionary<string, string> Builds
+    {
+        init => _builds = value;
+    }
+
     public bool IsAvailable()
     {
         var root = OperatingSystem.IsMacOS()
@@ -127,6 +133,21 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 yield return app;
             }
         }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The owning IDE's build is part of the key, so an IDE upgrade asks the marketplace again.</remarks>
+    public string? GetCacheKey(AppRecord record)
+    {
+        if (record.App.UpdateInfo is not { } xmlId)
+        {
+            return null;
+        }
+
+        var build = record.App.OwnerId is { } dataDir && (_builds ??= JetBrainsBuildResolver.ResolveBuilds()).TryGetValue(dataDir, out var found)
+            ? found
+            : null;
+        return $"{build}|{xmlId}";
     }
 
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)

@@ -242,6 +242,44 @@ public sealed class DotnetScannerTests
         await Assert.That(record.App.LatestVersion).IsNull();
     }
 
+    [Test]
+    public async Task CheckAsync_OnlyGlobalTools_DoesNotFetchReleasesIndex()
+    {
+        // Breaks if the releases index is fetched when no SDK or runtime needs it.
+        var handler = new StubHttpMessageHandler()
+            .WithJson(ReleasesIndexPath, EmptyReleasesIndex)
+            .WithJson("/v3-flatcontainer/dotnet-ef/index.json", """{ "versions": ["9.0.0"] }""");
+        var scanner = CreateScanner(handler);
+
+        await Check(scanner, ToolRecord("dotnet-ef", installed: "8.0.0"));
+
+        await Assert.That(handler.Requests.Select(u => u.AbsolutePath)).IsEquivalentTo(new[] { "/v3-flatcontainer/dotnet-ef/index.json" });
+    }
+
+    [Test]
+    public async Task CheckAsync_GlobalTool_WhenNuGetFails_ReportsError()
+    {
+        // Breaks if a server error reads as "no such package", which the cache would keep for hours.
+        var handler = new StubHttpMessageHandler()
+            .WithStatus("/v3-flatcontainer/dotnet-ef/index.json", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = ToolRecord("dotnet-ef", installed: "8.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsTrue();
+    }
+
+    [Test]
+    public async Task GetCacheKey_NamesTheChannelOrPackageOfEachRecord()
+    {
+        IScanner scanner = CreateScanner(new StubHttpMessageHandler());
+
+        await Assert.That(scanner.GetCacheKey(SdkRecord("8.0.100"))).IsEqualTo("Sdk|8.0");
+        await Assert.That(scanner.GetCacheKey(RuntimeRecord("8.0.1"))).IsEqualTo("Runtime|8.0");
+        await Assert.That(scanner.GetCacheKey(ToolRecord("Dotnet-EF", installed: "8.0.0"))).IsEqualTo("nuget|dotnet-ef");
+    }
+
     private const string ReleasesIndexPath = "/dotnet/release-metadata/releases-index.json";
     private const string EmptyReleasesIndex = """{ "releases-index": [] }""";
 

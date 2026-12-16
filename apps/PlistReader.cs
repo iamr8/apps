@@ -140,7 +140,7 @@ public sealed class PlistReader(ILogger<PlistReader> logger)
 
         // Apple XML plist schema: <plist><dict><key>…</key><string>…</string>…</dict></plist>
         var dict = doc.SelectSingleNode("/plist") ?? throw new FormatException("No top-level <dict> in plist");
-        var plist = Plist.Parse(dict);
+        var plist = Plist.Parse(dict) ?? throw new FormatException("Invalid plist XML");
 
         var displayName = plist.TryGetValue("CFBundleDisplayName", out var bdn)
             ? bdn.GetString()
@@ -379,7 +379,7 @@ public sealed class PlistReader(ILogger<PlistReader> logger)
         /// <summary>
         /// Attempts to get the value associated with the specified key.
         /// </summary>
-        public bool TryGetValue(string key, out Plist? value)
+        public bool TryGetValue(string key, [NotNullWhen(true)] out Plist? value)
         {
             if (_dictionary is not null)
             {

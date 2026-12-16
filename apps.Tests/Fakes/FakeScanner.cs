@@ -23,7 +23,15 @@ public sealed class FakeScanner : IScanner
     /// <summary>Optional transform applied to each record during <see cref="CheckAsync"/>; defaults to a no-op success.</summary>
     public Func<AppRecord, (AppRecord App, bool Error)>? OnCheck { get; init; }
 
+    /// <summary>Optional cache key per record; <see langword="null"/> (the default) means "not cacheable".</summary>
+    public Func<AppRecord, string?>? CacheKey { get; init; }
+
+    /// <summary>Names of the records passed to <see cref="CheckAsync"/>, in call order.</summary>
+    public List<string> CheckedNames { get; } = [];
+
     public bool IsAvailable() => Available;
+
+    public string? GetCacheKey(AppRecord record) => CacheKey?.Invoke(record);
 
     /// <summary>Adds an app to this scanner's discovery output, sourced to this scanner. Returns the scanner for chaining.</summary>
     public FakeScanner Add(
@@ -58,6 +66,7 @@ public sealed class FakeScanner : IScanner
         foreach (var record in apps)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            CheckedNames.Add(record.App.Name);
             yield return OnCheck?.Invoke(record) ?? (record, false);
         }
 

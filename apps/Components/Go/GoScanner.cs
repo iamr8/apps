@@ -48,18 +48,32 @@ public sealed class GoScanner(IProcessRunner runner, IHttpClientFactory httpClie
         }
     }
 
+    /// <inheritdoc/>
+    public string? GetCacheKey(AppRecord record)
+    {
+        if (record.App.Attribute.HasFlag(AppAttribute.Sdk))
+        {
+            return "sdk";
+        }
+
+        return record.App.Attribute.HasFlag(AppAttribute.Library) && record.App.UpdateInfo is { } modulePath ? $"module|{modulePath}" : null;
+    }
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         string? latestGoVersion = null;
         var sdkVersionFetchFailed = false;
-        try
+        if (apps.Any(r => r.App.Attribute.HasFlag(AppAttribute.Sdk)))
         {
-            latestGoVersion = await FetchLatestGoSdkVersionAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex, "Failed to fetch latest Go SDK version");
-            sdkVersionFetchFailed = true;
+            try
+            {
+                latestGoVersion = await FetchLatestGoSdkVersionAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Failed to fetch latest Go SDK version");
+                sdkVersionFetchFailed = true;
+            }
         }
 
         var moduleApps = new List<AppRecord>();
@@ -142,7 +156,7 @@ public sealed class GoScanner(IProcessRunner runner, IHttpClientFactory httpClie
 
             if (response.StatusCode != HttpStatusCode.NotFound)
             {
-                break;
+                response.EnsureSuccessStatusCode();
             }
         }
 

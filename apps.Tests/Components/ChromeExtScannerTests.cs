@@ -136,6 +136,20 @@ public sealed class ChromeExtScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_WhenEndpointFails_ReportsError()
+    {
+        // Breaks if a failed request returns no result: the row then looks confirmed up to date.
+        var handler = new StubHttpMessageHandler().WithStatus(UpdatePath, HttpStatusCode.InternalServerError);
+        var scanner = CreateScanner(handler);
+        var record = ExtensionRecord(scanner, "cjpalhdlnbpafiamejdnhcphjbkeiagm", installed: "1.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsTrue();
+    }
+
+    [Test]
     public async Task CheckAsync_WhenUpToDate_NoUpdateAvailable()
     {
         var handler = new StubHttpMessageHandler().WithStatus(UpdatePath, HttpStatusCode.OK, UpdateXml("ok", "2.0.0"));
@@ -199,6 +213,16 @@ public sealed class ChromeExtScannerTests
 
         await Assert.That(results).IsEmpty();
         await Assert.That(handler.Requests).IsEmpty();
+    }
+
+    [Test]
+    public async Task GetCacheKey_NamesTheExtensionIdAndSkipsUnknownIds()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+
+        await Assert.That(keys.GetCacheKey(ExtensionRecord(scanner, "cjpalhdlnbpafiamejdnhcphjbkeiagm", "1.0.0"))).IsEqualTo("cjpalhdlnbpafiamejdnhcphjbkeiagm");
+        await Assert.That(keys.GetCacheKey(ExtensionRecord(scanner, null, "1.0.0"))).IsNull();
     }
 
     private static ChromeExtScanner CreateScanner(StubHttpMessageHandler handler) =>

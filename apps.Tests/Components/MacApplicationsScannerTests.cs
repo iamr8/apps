@@ -235,6 +235,31 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task ScanAsync_StartsSoftwareUpdateWithoutWaitingForHomebrew()
+    {
+        // Breaks if softwareupdate runs only after the Homebrew scan: brew info then times out
+        // waiting for softwareupdate to start.
+        var runner = new SoftwareUpdateOrderRunner();
+        var scanner = new MacApplicationsScanner(
+            new PlistReader(NullLogger<PlistReader>.Instance),
+            runner,
+            new StubHttpClientFactory(new StubHttpMessageHandler()),
+            NullLogger<MacApplicationsScanner>.Instance)
+        {
+            BrewExecutablePath = "/opt/homebrew/bin/brew",
+        };
+
+        var discovered = new List<DiscoveredApp>();
+        await foreach (var app in scanner.ScanAsync())
+        {
+            discovered.Add(app);
+        }
+
+        await Assert.That(runner.SoftwareUpdateStarted.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(discovered.Select(a => a.Name)).Contains("macOS Sequoia 15.5-24F74");
+    }
+
+    [Test]
     public async Task ParseBrewInfo_CommandFailed_ReturnsNull()
     {
         await Assert.That(MacApplicationsScanner.ParseBrewInfo("{}", success: false)).IsNull();
@@ -296,6 +321,48 @@ public sealed class MacApplicationsScannerTests
         await Assert.That(results[0].Error).IsFalse();
         await Assert.That(record.App.LatestVersion).IsNull();
         await Assert.That(record.UpdateAvailable).IsFalse();
+    }
+
+    [Test]
+    public async Task CheckAsync_AppStoreApp_LookupFails_LooksUpToDateButIsNotCacheable()
+    {
+        // Breaks if a failed iTunes lookup becomes an error (e0e1764 keeps it quiet) or becomes cacheable.
+        var handler = new StubHttpMessageHandler().WithStatus("/lookup", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Numbers", bundleId: "com.apple.iWork.Numbers", installed: "2.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.SkipCache).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_IosOnlyApp_StorePageFails_IsNotCacheable()
+    {
+        // Breaks if a failed App Store page request is cached as "no Mac version".
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/lookup", """{ "resultCount": 1, "results": [ { "kind": "software", "version": "5.0", "trackId": 123 } ] }""")
+            .WithStatus("/us/app/id123", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Game", bundleId: "com.example.game", installed: "4.0");
+
+        await Check(scanner, record);
+
+        await Assert.That(record.SkipCache).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_AppStoreApp_NoResults_IsCacheable()
+    {
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/lookup", """{ "resultCount": 0, "results": [] }""");
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Ghost", bundleId: "com.ghost.app", installed: "1.0.0");
+
+        await Check(scanner, record);
+
+        await Assert.That(record.SkipCache).IsFalse();
     }
 
     [Test]
@@ -362,6 +429,85 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_HomebrewCask_DoesNotWaitForSlowFirstPassOfOtherApps()
+    {
+        // Breaks if the Homebrew lookups start only after every app's first pass ends:
+        // the cask result would then wait for the held Sparkle feed.
+        const string caskJson = """
+                               {
+                                 "token": "chatgpt",
+                                 "name": [ "ChatGPT" ],
+                                 "desc": "OpenAI app",
+                                 "version": "1.5.0",
+                                 "artifacts": [ { "app": [ "ChatGPT.app" ], "target": "/Applications/ChatGPT.app" } ]
+                               }
+                               """;
+        var release = new TaskCompletionSource();
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/api/cask/chatgpt.json", caskJson)
+            .WithHeld("/appcast.xml", release.Task);
+        var scanner = CreateScanner(handler);
+        var slow = SparkleRecord(scanner, "Widget", "https://stub.test/appcast.xml", installed: "5.0");
+        var cask = CaskRecord(scanner, "ChatGPT", path: "/Applications/ChatGPT.app", installed: "1.4.0");
+
+        var results = scanner.CheckAsync([slow, cask]).GetAsyncEnumerator();
+        var next = results.MoveNextAsync().AsTask();
+        try
+        {
+            var finished = await Task.WhenAny(next, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            await Assert.That(finished).IsSameReferenceAs(next);
+            await Assert.That(results.Current.App).IsSameReferenceAs(cask);
+            await Assert.That(cask.App.LatestVersion).IsEqualTo("1.5.0");
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (await next)
+            {
+                while (await results.MoveNextAsync())
+                {
+                }
+            }
+
+            await results.DisposeAsync();
+        }
+    }
+
+    [Test]
+    public async Task GetCacheKey_NamesTheUpdateSourceOfEachCheckPath()
+    {
+        // Breaks if a key misses its source (two apps would share a result) or if an app already
+        // resolved at scan time is cached.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+        var sparkle = SparkleRecord(scanner, "Widget", "https://x.test/appcast.xml", installed: "5.0");
+        var appStore = AppStoreRecord(scanner, "Pages", "com.apple.iWork.Pages", installed: "14.0");
+        var cask = CaskRecord(scanner, "ChatGPT", path: "/Applications/ChatGPT.app", installed: "1.4.0");
+        cask.App.BundleId = "com.openai.chat";
+        var electron = new AppRecord(new DiscoveredApp(scanner, "Bruno", new AppIdentifier("Application", "Application"), AppKind.App)
+        {
+            InstalledVersion = "2.0",
+            UpdateInfo = "github:usebruno/bruno",
+            Attribute = AppAttribute.App | AppAttribute.ElectronApp,
+        });
+        var manual = new AppRecord(ScannedBundle(scanner, "Tool", path: "/Applications/Tool.app", installed: "1.0"));
+        var brewFormula = new AppRecord(new DiscoveredApp(scanner, "jq", new AppIdentifier("Application", "Library", "Formula"), AppKind.Package)
+        {
+            InstalledVersion = "1.7",
+            LatestVersion = "1.7.1",
+            Attribute = AppAttribute.Library | AppAttribute.HomebrewFormula,
+        });
+
+        await Assert.That(keys.GetCacheKey(sparkle)).IsEqualTo("sparkle|https://x.test/appcast.xml");
+        await Assert.That(keys.GetCacheKey(appStore)).IsEqualTo("itunes|com.apple.iWork.Pages");
+        await Assert.That(keys.GetCacheKey(cask)).IsEqualTo("cask|/Applications/ChatGPT.app|com.openai.chat");
+        await Assert.That(keys.GetCacheKey(electron)).IsEqualTo("electron|github:usebruno/bruno");
+        await Assert.That(keys.GetCacheKey(manual)).IsEqualTo("cask|/Applications/Tool.app|");
+        await Assert.That(keys.GetCacheKey(brewFormula)).IsNull();
+    }
+
+    [Test]
     public async Task CheckAsync_HomebrewCask_NotFound_LeavesUnresolvedWithoutError()
     {
         var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.NotFound);
@@ -373,6 +519,20 @@ public sealed class MacApplicationsScannerTests
         await Assert.That(results.Count).IsEqualTo(1);
         await Assert.That(results[0].Error).IsFalse();
         await Assert.That(record.App.LatestVersion).IsNull();
+    }
+
+    [Test]
+    public async Task CheckAsync_HomebrewCask_ServerError_ReportsError()
+    {
+        // Breaks if a failed Homebrew request reads as "no cask", which the cache would keep for hours.
+        var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = CaskRecord(scanner, "GhostCask", path: "/Applications/GhostCask.app", installed: "1.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsTrue();
     }
 
     [Test]
@@ -881,5 +1041,38 @@ public sealed class MacApplicationsScannerTests
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Holds <c>brew info</c> until <c>softwareupdate</c> has started, so a scan that runs them one
+    /// after the other fails with a timeout instead of passing.
+    /// </summary>
+    private sealed class SoftwareUpdateOrderRunner : IProcessRunner
+    {
+        public TaskCompletionSource SoftwareUpdateStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
+        {
+            if (exe.EndsWith("softwareupdate", StringComparison.Ordinal))
+            {
+                SoftwareUpdateStarted.TrySetResult();
+                const string output = """
+                                      * Label: macOS Sequoia 15.5-24F74
+                                          Title: macOS Sequoia 15.5, Version: 15.5, Size: 3000000KiB, Recommended: YES,
+                                      """;
+                return new ProcessResult(0, output, string.Empty);
+            }
+
+            if (args.StartsWith("info ", StringComparison.Ordinal))
+            {
+                await SoftwareUpdateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                return new ProcessResult(0, """{ "formulae": [], "casks": [] }""", string.Empty);
+            }
+
+            return new ProcessResult(0, string.Empty, string.Empty);
+        }
+
+        public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
+            (await RunAsync(exe, args, cancellationToken)).StandardOutput;
     }
 }

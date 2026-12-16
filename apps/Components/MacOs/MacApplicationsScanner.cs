@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -47,6 +48,13 @@ public sealed partial class MacApplicationsScanner(
     /// </summary>
     internal Lazy<string[]> CaskTokenNames { get; init; } = new(LoadCaskTokenNames);
 
+    /// <summary>The Homebrew executable found by <see cref="IsAvailable"/>. Settable in tests to skip the filesystem probe.</summary>
+    internal string? BrewExecutablePath
+    {
+        get => _brewExecutablePath;
+        init => _brewExecutablePath = value;
+    }
+
     public string Name => "Application";
 
     /// <inheritdoc/>
@@ -88,6 +96,9 @@ public sealed partial class MacApplicationsScanner(
     /// <inheritdoc/>
     public async IAsyncEnumerable<DiscoveredApp> ScanAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        // Started first: it needs nothing from the app or Homebrew scan and can take seconds.
+        var softwareUpdates = ReadSoftwareUpdatesAsync(cancellationToken);
+
         await foreach (var app in EnumerateApps(cancellationToken))
         {
             _scannedApps[app.Name] = app;
@@ -99,7 +110,7 @@ public sealed partial class MacApplicationsScanner(
             yield return app;
         }
 
-        await foreach (var app in EnumerateSoftwareUpdates(cancellationToken))
+        foreach (var app in await softwareUpdates.ConfigureAwait(false))
         {
             yield return app;
         }
@@ -108,27 +119,9 @@ public sealed partial class MacApplicationsScanner(
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var resolvedApps = new HashSet<AppRecord>();
-        var resolvedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var erroredApps = new HashSet<AppRecord>();
-        await foreach (var (app, resolved, error) in apps.WhenAll<AppRecord, (AppRecord App, bool Resolved, bool Error)>(onPublication: CheckAppAsync, cancellationToken: cancellationToken))
-        {
-            if (error)
-            {
-                erroredApps.Add(app);
-            }
-
-            if (!resolved)
-            {
-                continue;
-            }
-
-            resolvedApps.Add(app);
-            resolvedNames.Add(app.App.Name);
-            yield return (app, error);
-        }
-
-        var unresolvedApps = apps.Where(a => !resolvedNames.Contains(a.App.Name)).ToList();
-        await foreach (var (app, resolved, error) in unresolvedApps.WhenAll<AppRecord, (AppRecord App, bool Resolved, bool Error)>(onPublication: CheckHomebrewAsync, cancellationToken: cancellationToken))
+        var nameGroups = apps.GroupBy(a => a.App.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.ToArray()).ToArray();
+        await foreach (var (app, resolved, error) in nameGroups.WhenAll<AppRecord[], (AppRecord App, bool Resolved, bool Error)>(onPublication: CheckNameGroupAsync, cancellationToken: cancellationToken))
         {
             if (error)
             {
@@ -151,6 +144,67 @@ public sealed partial class MacApplicationsScanner(
             var errored = erroredApps.Contains(record);
             logger.LogDebug("Failed to resolve update information for {AppName}, skipping (errored: {Errored})", record.App.Name, errored);
             yield return (record, errored);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Follows the order of <c>CheckAppAsync</c>. An app with no update method of its own is looked
+    /// up as a Homebrew cask, so its key is the path and bundle id that cask lookup derives from.
+    /// Apps whose latest version came from local Homebrew or softwareupdate data cost no request.
+    /// </remarks>
+    public string? GetCacheKey(AppRecord record)
+    {
+        var app = record.App;
+        if (app.LatestVersion is not null || app.Attribute.HasFlag(AppAttribute.PwaApp))
+        {
+            return null;
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.HomebrewCask) || app.Attribute.HasFlag(AppAttribute.HomebrewFormula))
+        {
+            return $"cask|{app.Path}|{app.BundleId}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.SparkleFeed))
+        {
+            return $"sparkle|{app.UpdateInfo}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.ElectronApp) && !app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            return $"electron|{app.UpdateInfo}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            return $"itunes|{app.BundleId}";
+        }
+
+        return $"cask|{app.Path}|{app.BundleId}";
+    }
+
+    /// <summary>
+    /// Checks apps that share a name: first by their own update method, then through Homebrew only when
+    /// none of them resolved. Each group runs on its own, so a slow feed holds back only its own group.
+    /// </summary>
+    private async Task CheckNameGroupAsync(AppRecord[] group, ChannelWriter<(AppRecord App, bool Resolved, bool Error)> writer, CancellationToken cancellationToken)
+    {
+        var anyResolved = false;
+        await foreach (var result in group.WhenAll<AppRecord, (AppRecord App, bool Resolved, bool Error)>(onPublication: CheckAppAsync, cancellationToken: cancellationToken).ConfigureAwait(false))
+        {
+            anyResolved |= result.Resolved;
+            await writer.WriteAsync(result, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (anyResolved)
+        {
+            return;
+        }
+
+        await foreach (var result in group.WhenAll<AppRecord, (AppRecord App, bool Resolved, bool Error)>(onPublication: CheckHomebrewAsync, cancellationToken: cancellationToken).ConfigureAwait(false))
+        {
+            await writer.WriteAsync(result, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -544,21 +598,18 @@ public sealed partial class MacApplicationsScanner(
     /// latency and gate the entire scan phase; the cached result is effectively instant and stays
     /// fresh because macOS scans on its own schedule.
     /// </remarks>
-    private async IAsyncEnumerable<DiscoveredApp> EnumerateSoftwareUpdates([EnumeratorCancellation] CancellationToken cancellationToken)
+    private async Task<DiscoveredApp[]> ReadSoftwareUpdatesAsync(CancellationToken cancellationToken)
     {
         const string swuPath = "/usr/sbin/softwareupdate";
         if (!File.Exists(swuPath))
         {
-            yield break;
+            return [];
         }
 
-        var result = await runner.RunAsync(swuPath, "--list --no-scan", cancellationToken);
+        var result = await runner.RunAsync(swuPath, "--list --no-scan", cancellationToken).ConfigureAwait(false);
         var output = result.StandardOutput + result.StandardError;
 
-        foreach (var (label, version) in ParseSoftwareUpdates(output))
-        {
-            yield return MakeSoftwareUpdateEntry(label, version);
-        }
+        return ParseSoftwareUpdates(output).Select(e => MakeSoftwareUpdateEntry(e.Label, e.Version)).ToArray();
     }
 
     /// <summary>
@@ -757,7 +808,7 @@ public sealed partial class MacApplicationsScanner(
                 response.EnsureSuccessStatusCode();
                 var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 var yaml = YamlReader.Parse(content);
-                latestVersion = yaml.GetString("version");
+                latestVersion = yaml?.GetString("version");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -789,7 +840,7 @@ public sealed partial class MacApplicationsScanner(
                 response.EnsureSuccessStatusCode();
                 var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 var yaml = YamlReader.Parse(content);
-                latestVersion = yaml.GetString("version");
+                latestVersion = yaml?.GetString("version");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -872,7 +923,7 @@ public sealed partial class MacApplicationsScanner(
             // gate from Mac (the Mac App Store can install an older build), so resolve the real
             // Mac-installable version from the App Store product page rendered in Mac context.
             var macVersion = resp.TrackId > 0
-                ? await GetMacInstallableVersionAsync(resp.TrackId, cancellationToken).ConfigureAwait(false)
+                ? await GetMacInstallableVersionAsync(record, resp.TrackId, cancellationToken).ConfigureAwait(false)
                 : null;
 
             if (macVersion is not null)
@@ -896,6 +947,7 @@ public sealed partial class MacApplicationsScanner(
                 "iTunes lookup failed for {App}: {Message}",
                 record.App.Name,
                 ex.Message);
+            record.SkipCache = true;
             return true; // fail as "up-to-date" to avoid false positives on lookup failure, which is often transient and non-critical
         }
     }
@@ -904,9 +956,13 @@ public sealed partial class MacApplicationsScanner(
     /// Resolves the Mac-installable version of an iOS / iPad App Store app from its App Store
     /// product page rendered in Mac context (<c>?platform=mac</c>). The iTunes Search API only
     /// exposes the iOS version, which Apple may gate from Mac; the product page's most-recent
-    /// version reflects what the Mac App Store will actually install. Returns <c>null</c> on any failure.
+    /// version reflects what the Mac App Store will actually install. Returns <c>null</c> on any failure,
+    /// and marks a failed request on <paramref name="record"/> so the result is not cached.
     /// </summary>
-    private async Task<string?> GetMacInstallableVersionAsync(long trackId, CancellationToken cancellationToken)
+    private async Task<string?> GetMacInstallableVersionAsync(
+        AppRecord record,
+        long trackId,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -914,6 +970,7 @@ public sealed partial class MacApplicationsScanner(
             using var response = await client.GetAsync($"/us/app/id{trackId}?platform=mac", cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                record.SkipCache = true;
                 return null;
             }
 
@@ -923,6 +980,7 @@ public sealed partial class MacApplicationsScanner(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogDebug(ex, "Failed to fetch Mac App Store page for track {TrackId}", trackId);
+            record.SkipCache = true;
             return null;
         }
     }
@@ -1012,8 +1070,8 @@ public sealed partial class MacApplicationsScanner(
     /// <summary>
     /// Fetches a single cask by <paramref name="token"/> and returns its version only when the
     /// cask's artifacts resolve to <paramref name="record"/> (path / bundle id). Returns <c>null</c>
-    /// on any failure (network, 404, parse error) or when the cask installs a different bundle, so a
-    /// wrong-token collision is never misreported as this app's update.
+    /// on a 404, a parse error, or when the cask installs a different bundle, so a wrong-token
+    /// collision is never misreported as this app's update. Throws on any other failed request.
     /// </summary>
     private async Task<(string LatestVersion, string? Description)?> TryResolveCaskAsync(
         HttpClient client,
@@ -1024,6 +1082,11 @@ public sealed partial class MacApplicationsScanner(
         try
         {
             using var response = await client.GetAsync($"/api/cask/{token}.json", cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             var result = await JsonSerializer.DeserializeAsync(stream, MacOsApplicationsJsonContext.Default.BrewCaskRecord, cancellationToken).ConfigureAwait(false);
@@ -1092,9 +1155,9 @@ public sealed partial class MacApplicationsScanner(
 
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (JsonException ex)
         {
-            logger.LogDebug(ex, "Failed to fetch cask version from Homebrew API for '{Token}'", token);
+            logger.LogDebug(ex, "Failed to parse cask '{Token}' from Homebrew API", token);
             return null;
         }
     }

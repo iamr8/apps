@@ -1,201 +1,238 @@
-# Caching Layer — Design Discussion
+# Caching Layer - Design Discussion
 
-> Status: **brainstorm / not yet implemented.** This captures the design conversation so we can
-> build on it later. Nothing here is final.
+> Status: steps 1 and 2 implemented (cache file, gate in `CheckOrchestrator`, `--refresh`, keys for
+> macOS apps, .NET, NuGet, npm, VS Code, Chrome, Go and JetBrains). The self-update cache is open. This revision adds run measurements, a
+> survey of the current checkers, and a survey of how similar tools cache update checks.
 
 ## Goal
 
-Speed up a run by avoiding redundant work — primarily redundant **network** work in the update-check
-stage. The tool currently re-scans and re-checks everything from scratch on every run (all state is
-in-memory). We want a persistent cache that lets a warm run skip HTTP calls it already made recently,
-without sacrificing correctness or the user's trust in the "is my app outdated" verdict.
+Make a warm run fast and steady by skipping update-check HTTP calls that were made recently,
+without making the "is my app outdated" verdict less trustworthy.
+
+## Evidence (December 2026 logs, about 260 apps)
+
+The logs live in `~/.local/share/apps/log/`.
+
+- One slow request sets the run time. Most requests finish in under 1 s. In every slow run,
+  a single request took 4-10 s, and the check stage waited for it:
+  - `github.com/<owner>/<repo>/releases/latest/download/latest-mac.yml` (Electron feeds): 5.7-7.8 s.
+    A test with `curl` showed the cause is on GitHub's side: the first call to a repo took
+    2.8-5.8 s, and the same call right after took 0.15-0.38 s.
+  - A NuGet request took 4.4 s, and in one network stall all iTunes and Chrome requests took 7-10 s.
+- A retry or a second parallel request does not help with a cold GitHub redirect, because both
+  hit the same slow path. Only our own cache removes it.
+- The scan has network work too. `brew update` runs inside the scan when Homebrew's API cache is older
+  than 6 h (2-4.5 s, about twice a day). `softwareupdate --list --no-scan` takes about 0.9 s,
+  and up to 31 s in rare runs.
+- A run makes about 90 HTTP requests. 31 are Homebrew cask lookups for apps with no other update
+  source, and 11 of those return 404 on every run.
+
+So the cache's main value is to remove the slow tail on warm runs. Saving many small requests and
+working offline are secondary gains.
 
 ## Scope
 
-- **In scope:** caching the *update-check* stage (Stage 2).
-- **Out of scope (for now):** the security audit stage (Stage 3 / OSV + GHSA). That code is currently
-  commented out, its functionality isn't stable, and it's extremely heavy to run. We'll revisit caching
-  it later — when re-enabled it's actually the strongest cache candidate (key = `(package, version)` →
-  CVE list, very stable per-version), but it's parked for now.
-- **Discovery (Stage 1) is NOT cached** — see below.
+- In scope: the update-check stage (Stage 2) and the self-update check that runs after every
+  pipeline (`SelfUpdateChecker`, one GitHub API call per run).
+- Out of scope: the security audit stage (Stage 3). It is not wired into the pipeline. When it
+  comes back, it is a strong cache candidate: key `(package, version)` → CVE list.
+- Discovery (Stage 1) is not cached (Reframe 1).
+- Not cached because they are already free: Homebrew formulae and casks, and `softwareupdate` items. Their
+  latest version comes from local data during the scan, with no HTTP at check time.
 
----
-
-## Reframe 1 — Discovery vs. Check are different problems
-
-Two things could be cached, and they must be treated independently:
+## Reframe 1 - Discovery and check are different problems
 
 | Concern | Can we cache it? | Decision |
 |---|---|---|
-| **Existence** ("what apps are installed") | No — install/uninstall is invisible without a scan | **Always full-scan.** Don't cache. |
-| **Update verdict** ("is app X outdated") | Yes, partially | **Cache the remote fact, TTL-gated.** See Reframe 3. |
+| Existence ("what apps are installed") | No. An install or uninstall is invisible without a scan. | Always scan. |
+| Update verdict ("is app X outdated") | Partly | Cache the remote fact with a TTL (Reframe 3). |
 
-The scan (filesystem + subprocess, local) is the *cheap* part. The slow part is the HTTP calls to
-registries (GitHub, Homebrew, npm, …). So the cache's job is **not** "avoid scanning" — it's
-**"given a fresh scan, skip redundant network checks."**
+After a fresh scan, the cache skips network checks that were made recently.
 
-## Reframe 2 — Uninstall detection is a non-problem
+## Reframe 2 - Uninstall detection is a non-problem
 
-The cache is only ever *consulted* for apps the current scan actually discovered. An orphaned entry for
-a deleted app just sits there, harmless. Prune it lazily via a `last_seen` timestamp (evict anything not
-seen in N days). **Correctness never depends on knowing about uninstalls.**
+The cache is read only for apps that the current scan found. An entry for a deleted app is never
+read. It is removed later by the hard TTL, so correctness never depends on knowing about uninstalls.
+An app installed after the last run is a cache miss, so it is checked over HTTP.
 
----
+## Reframe 3 - Cache the remote fact, never the verdict
 
-## Reframe 3 — Cache the remote fact, never the verdict
-
-This is the core of the safe design. Decompose what a "check" produces into three things that change at
-different rates and come from different sources:
-
-| Value | Source each run | Cached? |
+| Value | Source on each run | Cached? |
 |---|---|---|
-| **Installed version** | always fresh from the scan (local, cheap) | **No** |
-| **Latest available version** | cache if entry is fresh; else HTTP | **Yes — with TTL** (+ timestamp, + ETag) |
-| **Verdict** (outdated?) | always recomputed = `compare(installed, latest)` | **No — derived live** |
+| Installed version | the fresh scan | No |
+| Latest available version | the cache when the entry is fresh, else HTTP | Yes, with a TTL |
+| Verdict (outdated?) | `compare(installed, latest)` | No, computed live |
 
-### Why not cache the verdict directly
+If the verdict were cached, an app that the user upgrades between runs would still show as
+outdated. With only `latest` cached, `compare(1.1, 1.1)` says "current" with no HTTP.
 
-Caching the verdict ("outdated → 1.1") breaks the moment the installed version changes between runs:
+This matches the tools we surveyed. pip stores only the remote version string and compares it with
+the installed pip on every run ([self_outdated_check.py](https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/src/pip/_internal/self_outdated_check.py#L249-L264)).
+update-notifier overwrites the stored `current` with the installed version and compares again
+([update-notifier.js](https://github.com/sindresorhus/update-notifier/blob/012a61df21bed8b13043da732d4ed15404b78b03/update-notifier.js#L116-L126)).
+gh and Homebrew do the same.
 
-1. **Run 1:** App A installed = `1.0`. HTTP says latest = `1.1`. Cache verdict "outdated → 1.1".
-2. User (or Homebrew) upgrades A to `1.1`.
-3. **Run 2, within TTL:** scan reports installed = `1.1`. A blindly-read cached verdict still says
-   **"outdated, 1.1 available"** — wrong; the app is now current.
+## Freshness: soft and hard TTL
 
-Caching only `latest = 1.1` and recomputing `compare(1.1, 1.1)` → **"current"**, with zero HTTP. The
-installed side is always fresh from the scan we already do, so this costs nothing. **The cache stores
-remote facts only; the verdict is always derived live.** That is what makes TTL-gating safe.
+Each entry stores `checked_at`. Two limits apply:
 
----
+| Entry age | Behavior |
+|---|---|
+| `age < soft TTL` | Fresh. Use the cached `latest`. No HTTP. |
+| `soft TTL ≤ age < hard TTL` | Stale. Check over HTTP. If the check fails, use the cached `latest` and mark the row as stale. |
+| `age ≥ hard TTL` | Expired. Drop the entry and treat it as a miss. |
 
-## The TTL-gating mechanism
+- Proposed values: soft TTL 12 h (the VS Code extension update interval), hard TTL
+  7 days (Renovate's `cacheHardTtlMinutes` default and Homebrew's API stale limit).
+- This is the soft/hard pattern of Renovate's
+  [`withCache`](https://github.com/renovatebot/renovate/blob/6f40b393556806142a9338bc6706344582f8aa6b/lib/util/cache/package/with-cache.ts#L118-L173)
+  and Homebrew's ["falling back to cached version"](https://github.com/Homebrew/brew/blob/58900d567224df37668523db54af9ba703e98c0d/Library/Homebrew/api.rb#L146-L164).
+  It follows the meaning of `stale-if-error` in RFC 5861 [§4](https://www.rfc-editor.org/rfc/rfc5861.html#section-4).
+  RFC 9111 [§4.2.4](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2.4) allows a stale response
+  only when such an extension permits it, which the hard TTL limits here.
+- `checked_at` is written only after a successful check. A failed check leaves the old entry and
+  its time, so the next run tries again. update-notifier, pip, gh and Homebrew work this way.
+  oh-my-zsh stamps the time even on a network error and then waits a full period
+  ([check_for_upgrade.sh](https://github.com/ohmyzsh/ohmyzsh/blob/4f609c7c463d944971b384cae7d4d3d199bbf907/tools/check_for_upgrade.sh#L213-L239)),
+  so the next try comes a full period late.
+- "Not found" results get their own, shorter soft TTL (proposal: 6 h). These are a cask 404,
+  an iTunes lookup with no result, or a Chrome extension with no update data. The result is still
+  a remote fact, so caching it is safe. It removes the repeated 404s.
+- Errors are never cached. A timeout, a 5xx or a 429 never writes an entry.
+- The self-update check caches the latest `apps` release for 24 h, as gh
+  ([update.go](https://github.com/cli/cli/blob/46f1565c7f32772bc99abba1602d2919135b154e/internal/update/update.go#L92-L97)),
+  update-notifier and Deno do.
 
-Per-entry rule:
+### `--refresh`
 
-- **Cache hit (fresh):** read `latest` from cache → compare against freshly-scanned `installed` →
-  emit verdict. **No HTTP.**
-- **Cache miss / expired:** HTTP → get `latest` → write `(latest, now, etag)` → emit verdict.
-- **`--force`:** treat every entry as expired → recheck all over HTTP → overwrite all entries.
-
-"Fresh" means `now - last_checked < TTL`.
-
-### `--force` semantics
-
-- Composes with the default run (outdated only) and with `--all`.
-- A forced run **writes** fresh entries (resets every TTL clock) — it's the most authoritative data
-  we'll ever have, so it should refresh the cache, not merely bypass it for one run.
-
-### The one accepted tradeoff: bounded staleness
-
-The only thing that can go stale is the `latest` side, bounded by the TTL. If A.2 ships while a fresh
-cache still says A.1, we report A.1 until the entry expires. **This is acceptable for this domain:** the
-tool is run casually and interactively, not as a daemon. Missing a release by a few hours until the next
-refresh is low-stakes and self-correcting.
-
----
-
-## Correctness & resilience concerns
-
-### Auto-invalidate on tool version change
-Store the app/schema version in the cache. If `apps` itself was upgraded since the cache was written,
-parsing / version-comparison logic may have changed — **drop the cache** rather than trust it.
-
-### Serve-stale-on-error
-If an HTTP check *fails* (network down, 429, timeout), fall back to the **stale cached `latest`** instead
-of showing nothing — flagged as stale in output. Makes the cache a resilience layer, not just a speed
-layer. (Implies we keep expired entries around until eviction, rather than deleting on expiry.)
-Mirrors `stale-if-error` semantics (RFC 5861).
+- One flag, `--refresh` (short form `-r`), treats every entry as stale for this run.
+- A refreshed run writes fresh entries and resets every timer. It is the most up-to-date data we
+  can have, so it refreshes the cache instead of only skipping it.
+- It works with the default view, `--all` and `--kind`.
 
 ### Transparency
-Never *silently* skip a check. Surface freshness in output, e.g. `up to date (checked 3h ago)`. The
-tool's whole job is trust; cache hits must be visible. `--force` / `--no-cache` available to override.
 
----
+Rows from the cache show their age, for example `checked 3h ago`.
+Rows that fell back to stale data on an error are marked as stale.
 
-## Cache key & entry shape
+## Cache key and entry
 
-- **Key** = stable per-app identity, independent of version:
-  `(component/scanner, name, install-source[, install-path])`. **Version is a value, never part of the
-  key** — otherwise every upgrade orphans the entry.
-- **Entry (value):**
-  - `latest_version`
-  - `last_checked` (timestamp)
-  - `etag` / `last_modified` (optional, for conditional requests)
-  - `last_seen` (for lazy eviction)
-  - app/schema version (for invalidation — could be global instead of per-entry)
+### Key
 
----
+The key names where the latest version comes from. The installed version is never part of the key,
+or every upgrade would orphan the entry.
 
-## Storage: SQLite vs. flat JSON file
+`key = scanner + "|" + name + "|" + source + "|" + extra inputs`
 
-The dataset is tiny (hundreds of rows). Two options:
+| Scanner | Source | Extra inputs that change the answer |
+|---|---|---|
+| Application (macOS), Sparkle | feed URL (`UpdateInfo`) | - |
+| Application (macOS), Electron | feed URL or `owner/repo` | - |
+| Application (macOS), App Store | bundle id | storefront (hard-coded `us` today) |
+| Application (macOS), cask fallback | app path and bundle id (the token is derived from them) | - |
+| Chrome extensions | extension id | - |
+| Docker | `repo:tag` | CPU architecture |
+| .NET SDKs and runtimes | `Runtime` or `Sdk` | major.minor channel of the installed version |
+| .NET global tools | NuGet package id | - |
+| Go | module path | - |
+| JetBrains plugins | plugin xml id | IDE build (`product-buildNumber`) |
+| Node | npm package name | - |
+| VS Code extensions | extension id | - |
 
-- **Flat JSON file** (source-generated `JsonSerializerContext`, the project's existing pattern):
-  zero native dependency, trivially AOT-safe, atomic write via temp-file + rename. Load once into a
-  `Dictionary` at startup, flush once at the end.
-- **SQLite** (`Microsoft.Data.Sqlite` / SQLitePCLRaw): buys queryability, partial writes, concurrency,
-  and scale we don't have; adds a native dependency and AOT/bundling considerations.
+### Entry
 
-**Leaning flat-file.** It fits the "all state in-memory" philosophy: read once into memory at start,
-every lookup is in-memory, write deltas back in one shot at the end. This also sidesteps any
-write-contention against the concurrent streaming pipeline — we never touch disk mid-pipeline.
+```json
+{
+  "latest": "1.5.0",
+  "latest_build": "510",
+  "description": "OpenAI app",
+  "found": true,
+  "checked_at": "2026-12-15T17:02:43Z"
+}
+```
 
-> Open: confirmed direction once we look at AOT/atomic-write details. (This was one of the deep-research
-> angles we still want data on.)
+- `latest_build` is used only by Sparkle today. The build number is stored, but the verdict does not
+  compare it (`InstalledBuildNumber` is never read). Caching does not change that.
+- `description` is cached because iTunes and the cask lookup fill a missing description.
+- Docker must store the remote digest itself. Today the checker writes `LatestVersion` only
+  when the remote digest differs from the local one, so the value depends on local state.
+  The cache stores the remote digest, and the comparison stays live.
 
-Likely location alongside existing app data: `~/.local/share/apps/` (logs already live under
-`~/.local/share/apps/log/`).
+## Where the cache sits: a gate in `CheckOrchestrator` (option A)
 
----
+Almost every check writes
+the same small set of fields: `LatestVersion`, plus `LatestBuildNumber` (Sparkle) and `Description`
+(iTunes, cask). So one gate in `CheckOrchestrator` can work for all components:
 
-## HTTP freshness (optimization, secondary)
+1. For each scanner group, look up every app in the cache.
+2. On a fresh hit, fill the fields from the cache and report the app as checked. No call to the scanner.
+3. On a miss or a stale entry, pass only these apps to the scanner's `CheckAsync`. Batched checkers
+   (JetBrains per IDE build, VS Code in chunks of 20, the .NET releases index) still batch the misses.
+4. Write successful results back to the in-memory cache. Fall back to stale values for errors.
 
-When a TTL expires, conditional requests can soften the recheck:
+Each component supplies only its key (a small method on the scanner, or a default from
+`Source.Name` + `Name` + `UpdateInfo`). The TTL logic is written once. Components keep their
+vertical slices.
 
-- Store `ETag` / `Last-Modified` per entry; replay as `If-None-Match` / `If-Modified-Since`.
-- A `304 Not Modified` is cheaper to parse and bandwidth-friendly.
-- **Caveat to verify:** how 304s interact with rate limits (notably the GitHub REST API — does a 304
-  still consume primary rate-limit budget?). This was a deep-research angle; not yet confirmed.
+## Storage: one JSON file
 
-Doesn't save the round trip, but plays nicer with rate limits. Secondary to the TTL gate.
+- The file is `~/.local/share/apps/cache.json`, next to `pinned.json` and `log/`.
+- It uses a source-generated `JsonSerializerContext` (AOT-safe) and stores a schema version and the
+  `apps` version that wrote it.
+- Read the file into a dictionary at start. Write it once at the end of
+  the run. Nothing touches the disk during the concurrent pipeline.
+- Each entry has its own timestamp. npm-check-updates keeps one timestamp for the whole
+  file, so every entry expires at the same time
+  ([cache.ts](https://github.com/raineorshine/npm-check-updates/blob/a6038ed5d031db1f9020b82967d8332955b9ffae/src/lib/cache.ts#L19-L31)).
+- Write to a temp file in the same folder, then rename it over the old file, as
+  pip, Homebrew and the .NET SDK do. `PinManager` truncates `pinned.json` in place and is not
+  the model to copy.
+- A bad file is a miss, never an error. A missing file, invalid JSON, another schema version
+  or another `apps` version all mean "start empty". A newer `apps` may parse or compare versions
+  differently, so its cache is dropped.
+- A `checked_at` in the future counts as stale (Sparkle resets such dates).
+- There is no cross-process lock. Two runs at the same time are rare. The last writer wins, and both
+  files are complete because of the atomic rename. Most tools we surveyed accept this.
 
----
+SQLite was rejected: it adds a native dependency and AOT work, and a few hundred rows do not need
+queries or partial writes.
 
-## Tiered TTL (possible later refinement)
+## Conditional requests (ETag): deferred
 
-Different sources move at different speeds (npm fast; a stable SDK or Homebrew formula slower). Could
-support per-component TTL overrides. **Start with a single global TTL**; add tiers only if measurement
-justifies it.
+- GitHub leaves a `304` out of the rate limit only when the request is authenticated
+  ([REST best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)).
+  `apps` sends no token, so a 304 saves bandwidth but not rate limit.
+- A conditional request still makes the round trip, and the round trip is the slow part
+  (the cold GitHub redirect).
+- Later, if rate limits become a problem: a Docker Hub manifest `HEAD` does not count against the
+  pull limit ([Docker docs](https://docs.docker.com/docker-hub/usage/pulls/)).
 
-- Proposed default TTL: **~12–24h** (open question — see below).
+## Tiered TTL: not now
 
----
+Start with one soft TTL for found results and one for "not found". Add per-component values only
+if measurement shows a need.
 
-## Integration point — where the TTL gate lives
+## Prior art
 
-Two options for the pipeline:
-
-- **A) Decorator** wrapping each `CheckAsync` — caching logic written once, cross-cutting. Needs a
-  uniform contract: each checker exposes a stable cache key + how to read `latest` from its result.
-- **B) In-checker** — each component's `CheckAsync` consults the cache itself. Fits the vertical-slice
-  philosophy, but duplicates the TTL/read/write dance across every component.
-
-**Leaning A** (decorator + thin contract) for DRY — pending a look at how uniform the checkers' "latest
-version" outputs actually are.
-
----
+| Tool | What is cached | TTL | Notable |
+|---|---|---|---|
+| pip self-check | remote version only | 7 days | atomic write, verdict computed live |
+| update-notifier | remote latest | 1 day | time written only on success |
+| gh CLI | latest release | 24 h | failed check writes nothing |
+| Homebrew | raw API metadata | 450 s to 7 days | ETag, stale fallback on error, atomic write |
+| Renovate | raw release lists | soft 30 min, hard 7 days | stale value on error |
+| npm-check-updates | remote versions | 10 min for the whole file | no atomic write |
+| Sparkle | appcast through the HTTP cache | 1 day | forced full refresh every 3 weeks |
+| oh-my-zsh | check time only | 13 days | anti-pattern: writes the time on error |
 
 ## Open questions
 
-1. **Default TTL** — 12h? 24h? What staleness window are we comfortable with as authors?
-2. **Gate placement** — decorator (A) vs in-checker (B)? Depends on `CheckAsync` signature/result
-   uniformity across components.
-3. **Storage** — confirm flat-JSON over SQLite once AOT/atomic-write details are checked.
-4. **Conditional requests** — worth the complexity in v1, or defer? Hinges on the GitHub 304/rate-limit
-   behavior.
-5. **Measurement first** — confirm the bottleneck is network (Stage 2), not the scan, before building.
+1. TTL values: soft 12 h, hard 7 days, "not found" 6 h, self-update 24 h. Are these right?
+2. Is `--refresh` enough, or do we also want an environment variable that turns
+   the cache off (as `NO_UPDATE_NOTIFIER` or `DENO_NO_UPDATE_CHECK` do)?
 
 ## Suggested first step
 
-Prototype on a single component: the installed/latest/verdict decomposition + TTL gate + flat-file
-store. Measure the warm-run speedup, then generalize the mechanism across all checkers.
+Build the cache file and the gate in `CheckOrchestrator`, and put the Application (macOS) scanner
+behind it first: it owns the slow GitHub feeds. Measure warm and cold runs, then add the other
+scanners' keys.

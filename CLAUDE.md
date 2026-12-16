@@ -1,14 +1,15 @@
 ## Project Context
 
-`apps` is a macOS CLI tool (binary: **`apps`**) written in **.NET 10 (C#)** that discovers
+`apps` is a macOS CLI tool (binary: **`apps`**) written in **.NET 11 (C#)** that discovers
 every installed application, SDK, runtime, developer tool, and library on a Mac and checks each one
-for available updates. All state is in-memory only — every run re-scans and re-checks from scratch.
+for available updates. Every run re-scans from scratch. The latest version found for each update source is cached
+in `~/.local/share/apps/cache.json` (see `adr/01-caching-design.md`); the outdated verdict is always computed live.
 
 ## Tech Stack
 
 | Layer              | Choice                                       |
 |--------------------|----------------------------------------------|
-| Language / Runtime | C# · .NET 10 (AOT-ready)                     |
+| Language / Runtime | C# · .NET 11 (AOT-ready)                     |
 | CLI framework      | `System.CommandLine`                         |
 | HTTP               | `System.Net.Http.HttpClient` (typed clients) |
 | JSON               | `System.Text.Json`                           |
@@ -50,6 +51,7 @@ apps                        # scan + check for updates → display outdated apps
 apps --all | -a             # show all apps (outdated + up-to-date)
 apps --kind | -k <kind>     # show all apps of a specific kind
 apps --dry-run | -d         # scan only — show discovered apps without checking for updates
+apps --refresh | -r         # ignore cached update checks and check every app again
 apps --pin | -p <name>      # pin a package at its current version (suppresses update notifications)
 apps --unpin <name>         # remove a pin from a package
 apps --install              # install "apps" to /usr/local/bin so it can be run from anywhere
@@ -81,7 +83,7 @@ dotnet test --project apps.Tests/apps.Tests.csproj   # run only the test project
 Key setup details:
 
 - **MTP opt-in** — `global.json` at the repo root sets `test.runner = "Microsoft.Testing.Platform"`.
-  This is required for `dotnet test` to drive TUnit on the .NET 10 SDK; without it `dotnet test`
+  This is required for `dotnet test` to drive TUnit on the .NET 11 SDK; without it `dotnet test`
   fails with the legacy VSTest error.
 - **Project reference** — the main project's `SelfContained` is gated on a `RuntimeIdentifier`
   being present (`Condition="'$(RuntimeIdentifier)' != ''"`), so a plain `dotnet build` (and the
@@ -248,6 +250,9 @@ VERSION          ← contains e.g. "1.2.0" (no "v" prefix, no trailing newline b
    (`osx-arm64`, `osx-x64`), creates the `vX.Y.Z` tag as the release anchor, and publishes the GitHub
    Release. If `VERSION` is lower than or equal to the highest release, **the run fails** — so bump
    `VERSION` as part of the `develop` -> `main` release PR.
+5. A `VERSION` with a pre-release suffix (e.g. `0.2.0-beta.1`) is published as a GitHub pre-release, so it
+   never becomes "Latest" and `apps --upgrade` does not offer it. Versions compare in SemVer order:
+   `0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`.
 
 The version is **not** driven by git tags: pushing a tag no longer starts a release, and there is no
 `tag.yml`. The `VERSION` file on `main` is the single source of truth. The tag is created by the release

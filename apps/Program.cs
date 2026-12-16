@@ -37,6 +37,8 @@ internal static class Program
         });
 
         services.AddSingleton<PinManager>();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<CheckCache>();
         services.AddSingleton<IProcessRunner, ProcessRunner>();
         services.AddSingleton<PlistReader>();
         services.AddSingleton<LiveProgressRenderer>();

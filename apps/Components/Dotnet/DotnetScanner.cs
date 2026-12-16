@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -59,20 +60,35 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>SDKs and runtimes share one answer per channel; global tools are keyed by NuGet package id.</remarks>
+    public string? GetCacheKey(AppRecord record)
+    {
+        if (record.App.Identifier.Qualifier == "Global Tool")
+        {
+            return $"nuget|{record.App.Name.ToLowerInvariant()}";
+        }
+
+        return record.App.InstalledVersion is { } installed ? $"{record.App.Identifier.Qualifier}|{MajorMinor(installed)}" : null;
+    }
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         DotnetReleasesIndex? releasesIndex = null;
         var releasesIndexFetchFailed = false;
-        try
+        if (apps.Any(r => r.App.Identifier.Qualifier != "Global Tool"))
         {
-            using var client = httpClientFactory.CreateClient("dotnet-releases");
-            await using var stream = await client.GetStreamAsync("/dotnet/release-metadata/releases-index.json", cancellationToken).ConfigureAwait(false);
-            releasesIndex = await JsonSerializer.DeserializeAsync(stream, DotnetJsonContext.Default.DotnetReleasesIndex, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex, "Failed to fetch .NET releases index");
-            releasesIndexFetchFailed = true;
+            try
+            {
+                using var client = httpClientFactory.CreateClient("dotnet-releases");
+                await using var stream = await client.GetStreamAsync("/dotnet/release-metadata/releases-index.json", cancellationToken).ConfigureAwait(false);
+                releasesIndex = await JsonSerializer.DeserializeAsync(stream, DotnetJsonContext.Default.DotnetReleasesIndex, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Failed to fetch .NET releases index");
+                releasesIndexFetchFailed = true;
+            }
         }
 
         var nugets = new List<AppRecord>();
@@ -225,13 +241,15 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
         var url = $"/v3-flatcontainer/{lowerId}/index.json";
 
         using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        if (response.StatusCode == HttpStatusCode.NotFound)
         {
             logger.LogDebug("NuGet returned {Status} for {Package}",
                 response.StatusCode,
                 name);
             return null;
         }
+
+        response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var index = await JsonSerializer.DeserializeAsync(stream, DotnetJsonContext.Default.NugetVersionIndex, cancellationToken).ConfigureAwait(false);

@@ -43,6 +43,24 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    [Arguments(0, 30, false, "checked 30m ago")]
+    [Arguments(3, 10, false, "checked 3h ago")]
+    [Arguments(50, 0, false, "checked 2d ago")]
+    [Arguments(50, 0, true, "stale, checked 2d ago")]
+    public async Task FormatCacheAge_ShowsAgeOfCachedResult(int hours, int minutes, bool stale, string expected)
+    {
+        // Breaks if cached rows lose their age, or a stale fallback is not marked stale.
+        var now = new DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "app", new AppIdentifier("S", "S"), AppKind.App) { Attribute = AppAttribute.App })
+        {
+            CheckedAt = now.AddHours(-hours).AddMinutes(-minutes),
+            IsStale = stale,
+        };
+
+        await Assert.That(LiveProgressRenderer.FormatCacheAge(record, now)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Checklist_ScanFailureRemainsFailedAfterCheckStage()
     {
         var scanner = new FakeScanner { Name = "Broken" };
