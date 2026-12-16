@@ -706,6 +706,146 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    [Arguments("com.apple.Safari", "macOS")]
+    [Arguments("com.apple.appleseed.FeedbackAssistant", "macOS")]
+    [Arguments("com.applesoft.tool", null)]
+    [Arguments("com.example.app", null)]
+    [Arguments(null, null)]
+    public async Task ResolveManagedBy_ByBundleId(string? bundleId, string? expected)
+    {
+        await Assert.That(MacApplicationsScanner.ResolveManagedBy(bundleId, "/nonexistent/App.app")).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task ResolveManagedBy_OnlyExecutableLinksOutsideBundle_ReturnsLinkTarget()
+    {
+        var root = Directory.CreateTempSubdirectory("apps-shim-").FullName;
+        try
+        {
+            var target = Path.Combine(root, "bin", "tool");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await File.WriteAllTextAsync(target, "#!/bin/sh");
+            var bundle = Path.Combine(root, "Tool.app");
+            var macOs = Directory.CreateDirectory(Path.Combine(bundle, "Contents", "MacOS")).FullName;
+            File.CreateSymbolicLink(Path.Combine(macOs, "tool"), target);
+
+            await Assert.That(MacApplicationsScanner.ResolveManagedBy("com.example.tool", bundle)).IsEqualTo(target);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments("inside")]
+    [Arguments("regular")]
+    [Arguments("two-entries")]
+    public async Task ResolveManagedBy_ExecutableNotAShimToOutside_ReturnsNull(string layout)
+    {
+        var root = Directory.CreateTempSubdirectory("apps-shim-").FullName;
+        try
+        {
+            var bundle = Path.Combine(root, "Tool.app");
+            var contents = Path.Combine(bundle, "Contents");
+            var macOs = Directory.CreateDirectory(Path.Combine(contents, "MacOS")).FullName;
+            var outside = Path.Combine(root, "tool");
+            await File.WriteAllTextAsync(outside, "#!/bin/sh");
+            switch (layout)
+            {
+                case "inside":
+                    var real = Path.Combine(contents, "Resources", "tool");
+                    Directory.CreateDirectory(Path.GetDirectoryName(real)!);
+                    await File.WriteAllTextAsync(real, "#!/bin/sh");
+                    File.CreateSymbolicLink(Path.Combine(macOs, "tool"), real);
+                    break;
+                case "regular":
+                    await File.WriteAllTextAsync(Path.Combine(macOs, "tool"), "#!/bin/sh");
+                    break;
+                default:
+                    File.CreateSymbolicLink(Path.Combine(macOs, "a-tool"), outside);
+                    await File.WriteAllTextAsync(Path.Combine(macOs, "z-helper"), "#!/bin/sh");
+                    break;
+            }
+
+            await Assert.That(MacApplicationsScanner.ResolveManagedBy("com.example.tool", bundle)).IsNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task ClassifyResult_NoSourceFound_MarksUnchecked()
+    {
+        // Breaks if an app nothing could check keeps looking up to date.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var record = ManualRecord(scanner, "Rat", "com.imanmontajabi.Rat");
+
+        scanner.ClassifyResult(record, error: false);
+
+        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(record.ManagedBy).IsNull();
+    }
+
+    [Test]
+    public async Task ClassifyResult_AppleAppWithoutSource_IsManagedByMacOs()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var record = ManualRecord(scanner, "Safari", "com.apple.Safari");
+
+        scanner.ClassifyResult(record, error: false);
+
+        await Assert.That(record.ManagedBy).IsEqualTo("macOS");
+        await Assert.That(record.CheckFailed).IsFalse();
+    }
+
+    [Test]
+    public async Task ClassifyResult_AppleAppStoreAppWithoutResult_MarksUnchecked()
+    {
+        // Breaks if an App Store app from Apple (Keynote) is labeled as updated by macOS: the App Store updates it.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var record = ManualRecord(scanner, "Keynote", "com.apple.iWork.Keynote");
+        record.App.Attribute |= AppAttribute.AppStoreApp;
+
+        scanner.ClassifyResult(record, error: false);
+
+        await Assert.That(record.ManagedBy).IsNull();
+        await Assert.That(record.CheckFailed).IsTrue();
+    }
+
+    [Test]
+    [Arguments("latest")]
+    [Arguments("error")]
+    [Arguments("skip-cache")]
+    [Arguments("pwa")]
+    [Arguments("sub-app")]
+    public async Task ClassifyResult_ResolvedFailedOrNotCheckable_IsLeftAlone(string state)
+    {
+        // Breaks if a resolved app (directly or through a cask sub-app), a failed lookup (already an error or
+        // kept looking normal) or a PWA is marked unchecked.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var record = ManualRecord(scanner, "Tool", "com.example.tool");
+        record.App.LatestVersion = state == "latest" ? "2.0" : null;
+        record.SkipCache = state == "skip-cache";
+        if (state == "pwa")
+        {
+            record.App.Attribute |= AppAttribute.PwaApp;
+        }
+
+        if (state == "sub-app")
+        {
+            record.App.SubApps = [new DiscoveredApp(scanner, "Tool", new AppIdentifier("Application", "Application", "Cask"), AppKind.App) { InstalledVersion = "1.0", LatestVersion = "2.0", Attribute = AppAttribute.App | AppAttribute.HomebrewCask }];
+        }
+
+        scanner.ClassifyResult(record, error: state == "error");
+
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.ManagedBy).IsNull();
+    }
+
+    [Test]
     [Arguments(0.0, 6.0, false)]
     [Arguments(5.0, 6.0, false)]
     [Arguments(7.0, 6.0, true)]
@@ -1058,6 +1198,18 @@ public sealed class MacApplicationsScannerTests
             InstalledVersion = installed,
             UpdateInfo = feedUrl,
             Attribute = AppAttribute.App | AppAttribute.SparkleFeed,
+        };
+        return new AppRecord(app);
+    }
+
+    private static AppRecord ManualRecord(MacApplicationsScanner scanner, string name, string bundleId)
+    {
+        var app = new DiscoveredApp(scanner, name, new AppIdentifier("Application", "Application"), AppKind.App)
+        {
+            InstalledVersion = "1.0",
+            BundleId = bundleId,
+            Path = $"/nonexistent/{name}.app",
+            Attribute = AppAttribute.App | AppAttribute.MacApp,
         };
         return new AppRecord(app);
     }

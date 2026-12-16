@@ -71,6 +71,7 @@ public sealed class CheckOrchestrator(
                 errors++;
             }
 
+            app.App.Source.ClassifyResult(app, error);
             app.CheckFailed = app.CheckFailed || error;
             checkedApps.Add(app);
             renderer.RenderCheckProgress(app.App.Source.Name, app.HasUpdate, app.CheckFailed);

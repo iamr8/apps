@@ -1026,8 +1026,8 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     /// </summary>
     private static string BuildVersionCell(AppRecord record, int versionW, bool outdated)
     {
-        // A cached result shows its age after the version, when the cell has room for both.
-        var age = FormatCacheAge(record, DateTimeOffset.UtcNow);
+        // What updates the app, or a cached result's age, follows the version when the cell has room for both.
+        var age = FormatManagedBy(record) ?? FormatCacheAge(record, DateTimeOffset.UtcNow);
         if (age is not null && versionW - age.Length - 1 >= 12)
         {
             var styledAge = record.IsStale ? AnsiStyle.Yellow(age) : AnsiStyle.Dim(age);
@@ -1062,6 +1062,21 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         var pad = new string(' ', Math.Max(0, versionW - rawLen));
 
         return AnsiStyle.Yellow(instPart) + AnsiStyle.Dim(arrow) + AnsiStyle.Green(latPart) + pad;
+    }
+
+    /// <summary>
+    /// Returns what updates an app that has no update source, such as <c>updated by macOS</c> or
+    /// <c>managed by claude</c>, or <see langword="null"/> when unknown. Only the program's name is
+    /// shown, because a full path does not fit beside the version.
+    /// </summary>
+    internal static string? FormatManagedBy(AppRecord record)
+    {
+        return record.ManagedBy switch
+        {
+            null => null,
+            "macOS" => "updated by macOS",
+            _ => $"managed by {Path.GetFileName(record.ManagedBy)}",
+        };
     }
 
     /// <summary>

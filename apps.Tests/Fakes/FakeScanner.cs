@@ -33,6 +33,11 @@ public sealed class FakeScanner : IScanner
 
     public string? GetCacheKey(AppRecord record) => CacheKey?.Invoke(record);
 
+    /// <summary>Optional hook run for every checked result, like <see cref="IScanner.ClassifyResult"/>.</summary>
+    public Action<AppRecord, bool>? OnClassify { get; init; }
+
+    public void ClassifyResult(AppRecord record, bool error) => OnClassify?.Invoke(record, error);
+
     /// <summary>Adds an app to this scanner's discovery output, sourced to this scanner. Returns the scanner for chaining.</summary>
     public FakeScanner Add(
         string name,

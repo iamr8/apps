@@ -44,4 +44,12 @@ public interface IScanner
     /// The key must never contain the installed version.
     /// </summary>
     string? GetCacheKey(AppRecord record) => null;
+
+    /// <summary>
+    /// Called for every checked app, whether its result came from the network or the cache, after the
+    /// result was cached. Lets a scanner mark apps it could not resolve.
+    /// </summary>
+    void ClassifyResult(AppRecord record, bool error)
+    {
+    }
 }

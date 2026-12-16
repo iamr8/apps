@@ -56,6 +56,7 @@ apps --pin | -p <name>      # pin a package at its current version (suppresses u
 apps --unpin <name>         # remove a pin from a package
 apps --install              # install "apps" to /usr/local/bin so it can be run from anywhere
 apps --upgrade | -u         # update "apps" to the latest version if a newer one is available
+apps --upgrade --pre        # also update to a pre-release version
 apps --version | -v         # show the current version of apps
 ```
 
@@ -251,8 +252,10 @@ VERSION          ← contains e.g. "1.2.0" (no "v" prefix, no trailing newline b
    Release. If `VERSION` is lower than or equal to the highest release, **the run fails** — so bump
    `VERSION` as part of the `develop` -> `main` release PR.
 5. A `VERSION` with a pre-release suffix (e.g. `0.2.0-beta.1`) is published as a GitHub pre-release, so it
-   never becomes "Latest" and `apps --upgrade` does not offer it. Versions compare in SemVer order:
-   `0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`.
+   never becomes "Latest". A stable build installs it only with `apps --upgrade --pre`; plain
+   `--upgrade` only mentions it. A pre-release build stays on that track: `--upgrade` takes the newest
+   release of any kind, so it moves to stable when a newer stable ships. `--upgrade` never downgrades.
+   Versions compare in SemVer order: `0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`.
 
 The version is **not** driven by git tags: pushing a tag no longer starts a release, and there is no
 `tag.yml`. The `VERSION` file on `main` is the single source of truth. The tag is created by the release

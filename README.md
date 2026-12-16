@@ -52,6 +52,7 @@ apps --pin | -p <name>  # pin a package at its current version (suppresses updat
 apps --unpin <name>     # remove a pin from a package
 apps --install          # install "apps" to /usr/local/bin so it can be run from anywhere
 apps --upgrade | -u     # update "apps" to the latest version if a newer one is available
+apps --upgrade --pre    # also update to a pre-release version
 apps --version | -v     # show the current version of apps
 ```
 
@@ -77,6 +78,7 @@ apps --version | -v     # show the current version of apps
 | MacOs     | GUI .app bundles, Homebrew formulas/casks, App Store apps, Sparkle & Electron apps, macOS Software Update, Xcode, Safari extensions | 
 | Node      | Node.js, npm global packages                                                                                                        | 
 | VsCode    | VS Code extensions (marketplace)                                                                                                    | 
+| VersionedCli | CLI tools installed into versioned folders (Claude Code), checked against the matching Homebrew cask                             |
 
 ## Installation
 
