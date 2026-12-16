@@ -1075,7 +1075,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         {
             null => null,
             "macOS" => "updated by macOS",
-            var path => $"managed by {Path.GetFileName(path)}",
+            _ => $"managed by {Path.GetFileName(record.ManagedBy)}",
         };
     }
 

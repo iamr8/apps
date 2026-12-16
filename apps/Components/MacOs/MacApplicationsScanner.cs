@@ -1236,8 +1236,13 @@ public sealed partial class MacApplicationsScanner(
             return "macOS";
         }
 
-        var executables = Path.Combine(bundlePath ?? string.Empty, "Contents", "MacOS");
-        if (bundlePath is null || !Directory.Exists(executables))
+        if (bundlePath is null)
+        {
+            return null;
+        }
+
+        var executables = Path.Join(bundlePath, "Contents", "MacOS");
+        if (!Directory.Exists(executables))
         {
             return null;
         }
