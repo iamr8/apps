@@ -34,7 +34,7 @@ public static class SelfUpdateChecker
     /// </summary>
     public static async Task<SelfUpdateResult> CheckForUpdateAsync(IHttpClientFactory httpClientFactory, CancellationToken cancellationToken)
     {
-        var info = await FetchLatestReleaseAsync(httpClientFactory, cancellationToken).ConfigureAwait(false);
+        var info = await FetchLatestReleaseAsync(httpClientFactory, includePrerelease: false, cancellationToken).ConfigureAwait(false);
 
         if (info.Result == SelfUpdateResult.UpdateAvailable)
         {
@@ -47,17 +47,32 @@ public static class SelfUpdateChecker
     }
 
     /// <summary>
-    /// Queries GitHub Releases for the latest published release and compares it against the running
+    /// Queries GitHub Releases for the release to upgrade to and compares it against the running
     /// binary, without printing anything. Returns the comparison outcome together with the version
     /// tag and downloadable assets so <c>--upgrade</c> can fetch the matching archive.
     /// </summary>
-    internal static async Task<SelfUpdateInfo> FetchLatestReleaseAsync(IHttpClientFactory httpClientFactory, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Reads the release list, because <c>/releases/latest</c> never returns a pre-release. See
+    /// <see cref="SelectRelease"/> for which release is chosen.
+    /// </remarks>
+    internal static Task<SelfUpdateInfo> FetchLatestReleaseAsync(
+        IHttpClientFactory httpClientFactory,
+        bool includePrerelease,
+        CancellationToken cancellationToken) =>
+        FetchLatestReleaseAsync(httpClientFactory, CurrentVersion, includePrerelease, cancellationToken);
+
+    /// <summary>Same as the overload without <paramref name="currentVersion"/>; tests pass the running version in.</summary>
+    internal static async Task<SelfUpdateInfo> FetchLatestReleaseAsync(
+        IHttpClientFactory httpClientFactory,
+        string currentVersion,
+        bool includePrerelease,
+        CancellationToken cancellationToken)
     {
         try
         {
             using var client = httpClientFactory.CreateClient("github-api");
             var response = await client
-                .GetAsync($"/repos/{RepoOwner}/{RepoName}/releases/latest", cancellationToken)
+                .GetAsync($"/repos/{RepoOwner}/{RepoName}/releases?per_page=20", cancellationToken)
                 .ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -65,29 +80,58 @@ public static class SelfUpdateChecker
                 return new SelfUpdateInfo(SelfUpdateResult.CheckFailed, null, [], null);
             }
 
-            var release = await response.Content
-                .ReadFromJsonAsync(SelfUpdateJsonContext.Default.SelfUpdateRelease, cancellationToken)
+            var releases = await response.Content
+                .ReadFromJsonAsync(SelfUpdateJsonContext.Default.SelfUpdateReleaseArray, cancellationToken)
                 .ConfigureAwait(false);
 
-            var latestTag = release?.TagName?.TrimStart('v');
-
-            if (string.IsNullOrWhiteSpace(latestTag))
+            if (releases is null)
             {
                 return new SelfUpdateInfo(SelfUpdateResult.CheckFailed, null, [], null);
             }
 
-            IReadOnlyList<ReleaseAsset> assets = release!.Assets ?? [];
-            var result = VersionComparer.IsNewer(CurrentVersion, latestTag)
-                ? SelfUpdateResult.UpdateAvailable
-                : SelfUpdateResult.UpToDate;
+            var (target, newerPrerelease) = SelectRelease(releases, currentVersion, includePrerelease);
+            if (target is null)
+            {
+                return new SelfUpdateInfo(SelfUpdateResult.UpToDate, null, [], null, newerPrerelease);
+            }
 
-            return new SelfUpdateInfo(result, latestTag, assets, release.Body);
+            return new SelfUpdateInfo(SelfUpdateResult.UpdateAvailable, target.TagName!.TrimStart('v'), target.Assets ?? [], target.Body, newerPrerelease);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Self-update check is best-effort; swallow failures silently.
             return new SelfUpdateInfo(SelfUpdateResult.CheckFailed, null, [], null);
         }
+    }
+
+    /// <summary>
+    /// Picks the release to upgrade to: the newest stable release, or the newest of any kind when
+    /// <paramref name="includePrerelease"/> is set or the running build is itself a pre-release. Drafts
+    /// are never taken. Also returns a pre-release newer than both, to mention to a stable user.
+    /// </summary>
+    /// <remarks>
+    /// Only newer releases are taken, so a pre-release build moves to stable only when a newer stable
+    /// release ships. A downgrade could read files a newer build changed, so it is never offered.
+    /// </remarks>
+    internal static (SelfUpdateRelease? Target, string? NewerPrerelease) SelectRelease(
+        IEnumerable<SelfUpdateRelease> releases,
+        string currentVersion,
+        bool includePrerelease)
+    {
+        var anyTrack = includePrerelease || currentVersion.Contains('-');
+        var newer = releases
+            .Where(r => !r.Draft && !string.IsNullOrWhiteSpace(r.TagName?.TrimStart('v')))
+            .Where(r => VersionComparer.IsNewer(currentVersion, r.TagName!.TrimStart('v')))
+            .OrderByDescending(r => r.TagName!.TrimStart('v'), VersionComparer.Instance)
+            .ToArray();
+
+        var target = newer.FirstOrDefault(r => anyTrack || !r.Prerelease);
+        var newestPrerelease = newer.FirstOrDefault(r => r.Prerelease);
+        var hint = !anyTrack && newestPrerelease is not null && (target is null || newer[0] == newestPrerelease)
+            ? newestPrerelease.TagName!.TrimStart('v')
+            : null;
+
+        return (target, hint);
     }
 }
 
@@ -96,7 +140,8 @@ internal readonly record struct SelfUpdateInfo(
     SelfUpdateResult Result,
     string? LatestVersion,
     IReadOnlyList<ReleaseAsset> Assets,
-    string? Changelog);
+    string? Changelog,
+    string? NewerPrerelease = null);
 
 /// <summary>Outcome of a self-update check against GitHub Releases.</summary>
 public enum SelfUpdateResult
@@ -115,7 +160,11 @@ internal sealed record SelfUpdateRelease(
     [property: JsonPropertyName("body")]
     string? Body,
     [property: JsonPropertyName("assets")]
-    ReleaseAsset[]? Assets);
+    ReleaseAsset[]? Assets,
+    [property: JsonPropertyName("prerelease")]
+    bool Prerelease,
+    [property: JsonPropertyName("draft")]
+    bool Draft);
 
 /// <summary>A single downloadable asset attached to a GitHub release.</summary>
 internal sealed record ReleaseAsset(
@@ -124,5 +173,5 @@ internal sealed record ReleaseAsset(
     [property: JsonPropertyName("browser_download_url")]
     string? DownloadUrl);
 
-[JsonSerializable(typeof(SelfUpdateRelease))]
+[JsonSerializable(typeof(SelfUpdateRelease[]))]
 internal sealed partial class SelfUpdateJsonContext : JsonSerializerContext;
