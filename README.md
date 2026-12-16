@@ -71,7 +71,7 @@ apps --version | -v     # show the current version of apps
 |-----------|-------------------------------------------------------------------------------------------------------------------------------------|
 | Audit     | CVE scanning via OSV.dev + GitHub Advisory Database                                                                                 | 
 | Chrome    | Chrome extensions                                                                                                                   | 
-| Docker    | Docker images (local digest vs Hub)                                                                                                 | 
+| Docker    | Docker images (local digest vs Docker Hub, or the registry in the image name)                                                       | 
 | Dotnet    | .NET SDKs, runtimes, NuGet global tools                                                                                             | 
 | Go        | Go binaries and tools in GOPATH/bin                                                                                                 | 
 | JetBrains | JetBrains IDE plugins (IDEA, Rider, WebStorm, etc.)                                                                                 | 
