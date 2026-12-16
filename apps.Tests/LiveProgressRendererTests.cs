@@ -94,6 +94,30 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    [Arguments("26.1212.32238", "26.1212.42035", 36, "26.1212.32238 → 26.1212.42035")]
+    [Arguments("2.1.347", "2.1.348", 36, "2.1.347 → 2.1.348     checked 5m ago")]
+    [Arguments("159.0.8154.59", "159.0.8154.108", 36, "159.0.8154.59 → 159.0.8154.108")]
+    [Arguments("19.9903.1", null, 36, "19.9903.1             checked 5m ago")]
+    public async Task BuildVersionCell_DropsNoteRatherThanCutVersions(string installed, string? latest, int width, string expected)
+    {
+        // Breaks if the cached-age note is kept when it would cut a version short (26.1212.… → 26.1212.…).
+        var now = DateTimeOffset.UtcNow;
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "app", new AppIdentifier("S", "S"), AppKind.App)
+        {
+            Attribute = AppAttribute.App,
+            InstalledVersion = installed,
+            LatestVersion = latest,
+        })
+        {
+            CheckedAt = now.AddMinutes(-5),
+        };
+
+        var cell = LiveProgressRenderer.BuildVersionCell(record, width, outdated: latest is not null);
+
+        await Assert.That(System.Text.RegularExpressions.Regex.Replace(cell, @"\e\[[0-9;]*m", "").TrimEnd()).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Checklist_ScanFailureRemainsFailedAfterCheckStage()
     {
         var scanner = new FakeScanner { Name = "Broken" };
