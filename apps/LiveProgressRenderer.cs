@@ -1025,17 +1025,32 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     /// Outdated rows show <c><yellow>current</yellow> → <green>latest</green></c>
     /// padded to <paramref name="versionW"/> display columns.
     /// </summary>
-    private static string BuildVersionCell(AppRecord record, int versionW, bool outdated)
+    internal static string BuildVersionCell(AppRecord record, int versionW, bool outdated)
     {
-        // What updates the app, or a cached result's age, follows the version when the cell has room for both.
+        // What updates the app, or a cached result's age, follows the version only when the version still fits
+        // in full: the versions matter more than the note.
         var age = FormatManagedBy(record) ?? FormatCacheAge(record, DateTimeOffset.UtcNow);
-        if (age is not null && versionW - age.Length - 1 >= 12)
+        if (age is not null && VersionFits(record, versionW - age.Length - 1, outdated))
         {
             var styledAge = record.IsStale ? AnsiStyle.Yellow(age) : AnsiStyle.Dim(age);
             return BuildVersionText(record, versionW - age.Length - 1, outdated) + " " + styledAge;
         }
 
         return BuildVersionText(record, versionW, outdated);
+    }
+
+    /// <summary>Returns whether <see cref="BuildVersionText"/> shows the versions in <paramref name="versionW"/> columns without cutting them.</summary>
+    private static bool VersionFits(AppRecord record, int versionW, bool outdated)
+    {
+        var installed = (record.App.InstalledVersion ?? Dash).Trim().Split(',')[0];
+        if (record.CheckFailed || !outdated)
+        {
+            return installed.Length <= versionW;
+        }
+
+        var latest = (record.App.LatestVersion ?? Dash).Trim().Split(',')[0];
+        var halfW = (versionW - 3) / 2;
+        return installed.Length <= halfW && latest.Length <= versionW - 3 - halfW;
     }
 
     private static string BuildVersionText(AppRecord record, int versionW, bool outdated)
