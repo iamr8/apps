@@ -78,6 +78,7 @@ apps --version | -v     # show the current version of apps
 | MacOs     | GUI .app bundles, Homebrew formulas/casks, App Store apps, Sparkle & Electron apps, macOS Software Update, Xcode, Safari extensions | 
 | Node      | Node.js, npm global packages                                                                                                        | 
 | VsCode    | VS Code extensions (marketplace)                                                                                                    | 
+| VersionedCli | CLI tools installed into versioned folders (Claude Code), checked against the matching Homebrew cask                             |
 
 ## Installation
 
