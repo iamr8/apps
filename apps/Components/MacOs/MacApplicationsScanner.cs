@@ -123,6 +123,30 @@ public sealed partial class MacApplicationsScanner(
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// An app checked through a sub-app (its Homebrew cask) is resolved. A failed lookup that keeps its
+    /// normal look (<see cref="AppRecord.SkipCache"/>) is left alone, as is a PWA, which has no update source
+    /// of its own. An App Store app is never managed by something else:
+    /// the App Store updates it, even when the lookup found nothing.
+    /// </remarks>
+    public void ClassifyResult(AppRecord record, bool error)
+    {
+        var app = record.App;
+        if (error
+            || record.SkipCache
+            || app.LatestVersion is not null
+            || app.SubApps?.Any(s => s.LatestVersion is not null) == true
+            || app.Attribute.HasFlag(AppAttribute.PwaApp))
+        {
+            return;
+        }
+
+        record.ManagedBy = app.Attribute.HasFlag(AppAttribute.AppStoreApp) ? null : ResolveManagedBy(app.BundleId, app.Path);
+        record.CheckFailed = record.ManagedBy is null;
+        logger.LogDebug("No update source for {AppName}; managed by: {ManagedBy}", app.Name, record.ManagedBy ?? "unknown, marked unchecked");
+    }
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var resolvedApps = new HashSet<AppRecord>();
@@ -1196,6 +1220,48 @@ public sealed partial class MacApplicationsScanner(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogDebug(ex, "Failed to parse 'brew info --json=v2 --installed' output");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns what updates an app that has no update source: <c>macOS</c> for Apple apps, or the
+    /// program the app runs when its only executable is a link to a file outside the bundle.
+    /// Returns <see langword="null"/> when neither applies.
+    /// </summary>
+    internal static string? ResolveManagedBy(string? bundleId, string? bundlePath)
+    {
+        if (bundleId?.StartsWith("com.apple.", StringComparison.Ordinal) == true)
+        {
+            return "macOS";
+        }
+
+        if (bundlePath is null)
+        {
+            return null;
+        }
+
+        var executables = Path.Join(bundlePath, "Contents", "MacOS");
+        if (!Directory.Exists(executables))
+        {
+            return null;
+        }
+
+        try
+        {
+            // A bundle with more than one executable is not a plain wrapper, so it makes no claim.
+            var entries = Directory.GetFileSystemEntries(executables);
+            if (entries.Length != 1 || new FileInfo(entries[0]).LinkTarget is not { } link)
+            {
+                return null;
+            }
+
+            var target = Path.GetFullPath(link, executables);
+            var bundleRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(bundlePath)) + Path.DirectorySeparatorChar;
+            return target.StartsWith(bundleRoot, StringComparison.Ordinal) ? null : target;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
             return null;
         }
     }

@@ -53,6 +53,12 @@ public sealed class AppRecord(DiscoveredApp app)
     /// </summary>
     public bool SkipCache { get; set; }
 
+    /// <summary>
+    /// What updates this app when no update source was found for it: <c>macOS</c>, or the path of
+    /// the program the app runs. <see langword="null"/> when unknown.
+    /// </summary>
+    public string? ManagedBy { get; set; }
+
     public List<AppRecord>? SubApps => App.SubApps?.Select(c => From(new KeyValuePair<string, DiscoveredApp>(c.Name, c))).ToList() ?? null;
 
     public DiscoveredApp App { get; init; } = app;

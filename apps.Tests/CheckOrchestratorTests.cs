@@ -144,6 +144,54 @@ public sealed class CheckOrchestratorTests
     }
 
     [Test]
+    public async Task CheckAsync_FreshCacheHit_IsStillClassifiedByScanner()
+    {
+        // Breaks if only results from the network reach ClassifyResult: a cached "not found" would then look up to date.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", null, null, null);
+        var classified = new List<(string Name, bool Error)>();
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name,
+            OnClassify = (record, error) =>
+            {
+                classified.Add((record.App.Name, error));
+                record.CheckFailed = true;
+            },
+        };
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(scanner.CheckedNames).IsEmpty();
+        await Assert.That(classified).IsEquivalentTo(new[] { ("app", false) });
+        await Assert.That(record.CheckFailed).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_ResultMarkedUncheckedByClassify_IsStillCached()
+    {
+        // Breaks if ClassifyResult runs before the result is cached: "not found" would then be looked up on every run.
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name,
+            OnClassify = (record, _) => record.CheckFailed = true,
+        };
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(cache.Lookup("S|app").State).IsEqualTo(CacheState.Fresh);
+        await Assert.That(record.CheckFailed).IsTrue();
+    }
+
+    [Test]
     public async Task CheckAsync_CacheMiss_ChecksAndRecordsResult()
     {
         var cache = NewCache(new FakeTimeProvider(Start));
