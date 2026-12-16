@@ -40,7 +40,7 @@ jobs:
         run: dotnet test --no-build --configuration Release --verbosity normal
 
   aot-publish:
-    name: AOT Publish Smoke Test
+    name: AOT Publish (${{ matrix.rid }})
     runs-on: macos-15
     strategy:
       matrix:
@@ -66,3 +66,15 @@ jobs:
       # The runner is arm64, so the osx-x64 binary runs under Rosetta.
       - name: Verify binary runs
         run: ./apps/bin/Release/net11.0/${{ matrix.rid }}/publish/apps --help
+
+  # Branch rules require a check named "AOT Publish Smoke Test". A matrix job adds the RID to its
+  # name, so this job keeps that name and passes only when every RID passed.
+  aot-publish-result:
+    name: AOT Publish Smoke Test
+    needs: aot-publish
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check every RID passed
+        run: test "${{ needs.aot-publish.result }}" = success
