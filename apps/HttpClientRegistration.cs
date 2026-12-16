@@ -25,7 +25,7 @@ public static class HttpClientRegistration
         /// </summary>
         public void AddCheckerClient(
             string name,
-            string baseUrl,
+            string? baseUrl,
             int maxConnections,
             Action<HttpClient>? headers = null,
             int totalTimeoutSeconds = 15,
@@ -33,7 +33,11 @@ public static class HttpClientRegistration
         {
             services.AddHttpClient(name, c =>
                 {
-                    c.BaseAddress = new Uri(baseUrl);
+                    if (baseUrl is not null)
+                    {
+                        c.BaseAddress = new Uri(baseUrl);
+                    }
+
                     c.Timeout = TimeSpan.FromSeconds(totalTimeoutSeconds);
                     c.DefaultRequestVersion = HttpVersion.Version20;
                     c.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
