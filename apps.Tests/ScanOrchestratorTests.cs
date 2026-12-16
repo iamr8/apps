@@ -113,6 +113,34 @@ public sealed class ScanOrchestratorTests
     }
 
     [Test]
+    public async Task ScanAsync_DoesNotWaitForConnectionWarmup()
+    {
+        // Breaks if ScanAsync awaits the warm-up task: a slow warm-up host would then delay the check stage.
+        var release = new TaskCompletionSource();
+        var handler = new StubHttpMessageHandler().WithHeld("/v3/index.json", release.Task);
+        var scanner = new FakeScanner { Name = "Brew" }.Add("Firefox");
+        IScanner[] scanners = [scanner];
+        var orch = new ScanOrchestrator(
+            scanners,
+            new ConnectionWarmup(new StubHttpClientFactory(handler)),
+            new LiveProgressRenderer(scanners),
+            NullLogger<ScanOrchestrator>.Instance);
+
+        try
+        {
+            var scan = orch.ScanAsync(kind: null);
+            var finished = await Task.WhenAny(scan, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            await Assert.That(finished).IsSameReferenceAs(scan);
+            await Assert.That(release.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Test]
     public async Task ScanAsync_NoScanners_ReturnsEmpty()
     {
         var orch = BuildOrchestrator();

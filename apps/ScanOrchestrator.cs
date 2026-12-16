@@ -13,7 +13,7 @@ namespace apps;
 /// All scanners launch simultaneously; the channel provides back-pressure
 /// so fast scanners naturally throttle when the consumer is busy.
 /// Connection warm-up runs in parallel with scanning to pre-establish
-/// TLS connections for the check phase.
+/// TLS connections for the check phase; the scan does not wait for it.
 /// </summary>
 public sealed class ScanOrchestrator(IEnumerable<IScanner> scanners, ConnectionWarmup warmup, LiveProgressRenderer renderer, ILogger<ScanOrchestrator> logger)
 {
@@ -34,8 +34,9 @@ public sealed class ScanOrchestrator(IEnumerable<IScanner> scanners, ConnectionW
 
         renderer.StartScan(activeScanners);
 
-        // Pre-establish HTTP connections to registry hosts while scanners run.
-        var warmupTask = warmup.WarmAsync(cancellationToken);
+        // Pre-establish HTTP connections to registry hosts while scanners run. Not awaited: one slow
+        // warm-up host would hold back the whole check stage, and every failure is swallowed inside.
+        _ = warmup.WarmAsync(cancellationToken);
 
         // Periodic timer to animate the scan checklist and refresh elapsed time.
         using var timerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -64,8 +65,6 @@ public sealed class ScanOrchestrator(IEnumerable<IScanner> scanners, ConnectionW
                 results.Add(key, app);
             }
         }
-
-        await warmupTask.ConfigureAwait(false);
 
         await timerCts.CancelAsync().ConfigureAwait(false);
         try

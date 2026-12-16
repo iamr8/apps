@@ -11,6 +11,7 @@ namespace apps.Tests.Fakes;
 public sealed class StubHttpMessageHandler : HttpMessageHandler
 {
     private readonly Dictionary<string, (HttpStatusCode Status, string Body)> _byPath = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> _heldByPath = new(StringComparer.Ordinal);
 
     /// <summary>Every request URI received, in call order.</summary>
     public List<Uri> Requests { get; } = [];
@@ -29,11 +30,34 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
         return this;
     }
 
+    /// <summary>
+    /// Holds every request to <paramref name="path"/> until <paramref name="release"/> completes, then
+    /// answers it as usual. Lets a test prove that other work does not wait for a slow request.
+    /// </summary>
+    public StubHttpMessageHandler WithHeld(string path, Task release)
+    {
+        _heldByPath[path] = release;
+        return this;
+    }
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var uri = request.RequestUri ?? throw new InvalidOperationException("request has no URI");
         Requests.Add(uri);
 
+        return _heldByPath.TryGetValue(uri.AbsolutePath, out var release)
+            ? RespondAfterAsync(uri, release, cancellationToken)
+            : Respond(uri);
+    }
+
+    private async Task<HttpResponseMessage> RespondAfterAsync(Uri uri, Task release, CancellationToken cancellationToken)
+    {
+        await release.WaitAsync(cancellationToken);
+        return await Respond(uri);
+    }
+
+    private Task<HttpResponseMessage> Respond(Uri uri)
+    {
         if (_byPath.TryGetValue(uri.AbsolutePath, out var match))
         {
             return Task.FromResult(new HttpResponseMessage(match.Status)

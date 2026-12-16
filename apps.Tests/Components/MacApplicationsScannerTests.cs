@@ -235,6 +235,31 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task ScanAsync_StartsSoftwareUpdateWithoutWaitingForHomebrew()
+    {
+        // Breaks if softwareupdate runs only after the Homebrew scan: brew info then times out
+        // waiting for softwareupdate to start.
+        var runner = new SoftwareUpdateOrderRunner();
+        var scanner = new MacApplicationsScanner(
+            new PlistReader(NullLogger<PlistReader>.Instance),
+            runner,
+            new StubHttpClientFactory(new StubHttpMessageHandler()),
+            NullLogger<MacApplicationsScanner>.Instance)
+        {
+            BrewExecutablePath = "/opt/homebrew/bin/brew",
+        };
+
+        var discovered = new List<DiscoveredApp>();
+        await foreach (var app in scanner.ScanAsync())
+        {
+            discovered.Add(app);
+        }
+
+        await Assert.That(runner.SoftwareUpdateStarted.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(discovered.Select(a => a.Name)).Contains("macOS Sequoia 15.5-24F74");
+    }
+
+    [Test]
     public async Task ParseBrewInfo_CommandFailed_ReturnsNull()
     {
         await Assert.That(MacApplicationsScanner.ParseBrewInfo("{}", success: false)).IsNull();
@@ -359,6 +384,52 @@ public sealed class MacApplicationsScannerTests
         await Assert.That(record.App.LatestVersion).IsEqualTo("1.5.0");
         await Assert.That(record.App.Description).IsEqualTo("OpenAI app");
         await Assert.That(record.UpdateAvailable).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_HomebrewCask_DoesNotWaitForSlowFirstPassOfOtherApps()
+    {
+        // Breaks if the Homebrew lookups start only after every app's first pass ends:
+        // the cask result would then wait for the held Sparkle feed.
+        const string caskJson = """
+                               {
+                                 "token": "chatgpt",
+                                 "name": [ "ChatGPT" ],
+                                 "desc": "OpenAI app",
+                                 "version": "1.5.0",
+                                 "artifacts": [ { "app": [ "ChatGPT.app" ], "target": "/Applications/ChatGPT.app" } ]
+                               }
+                               """;
+        var release = new TaskCompletionSource();
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/api/cask/chatgpt.json", caskJson)
+            .WithHeld("/appcast.xml", release.Task);
+        var scanner = CreateScanner(handler);
+        var slow = SparkleRecord(scanner, "Widget", "https://stub.test/appcast.xml", installed: "5.0");
+        var cask = CaskRecord(scanner, "ChatGPT", path: "/Applications/ChatGPT.app", installed: "1.4.0");
+
+        var results = scanner.CheckAsync([slow, cask]).GetAsyncEnumerator();
+        var next = results.MoveNextAsync().AsTask();
+        try
+        {
+            var finished = await Task.WhenAny(next, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            await Assert.That(finished).IsSameReferenceAs(next);
+            await Assert.That(results.Current.App).IsSameReferenceAs(cask);
+            await Assert.That(cask.App.LatestVersion).IsEqualTo("1.5.0");
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (await next)
+            {
+                while (await results.MoveNextAsync())
+                {
+                }
+            }
+
+            await results.DisposeAsync();
+        }
     }
 
     [Test]
@@ -881,5 +952,38 @@ public sealed class MacApplicationsScannerTests
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Holds <c>brew info</c> until <c>softwareupdate</c> has started, so a scan that runs them one
+    /// after the other fails with a timeout instead of passing.
+    /// </summary>
+    private sealed class SoftwareUpdateOrderRunner : IProcessRunner
+    {
+        public TaskCompletionSource SoftwareUpdateStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
+        {
+            if (exe.EndsWith("softwareupdate", StringComparison.Ordinal))
+            {
+                SoftwareUpdateStarted.TrySetResult();
+                const string output = """
+                                      * Label: macOS Sequoia 15.5-24F74
+                                          Title: macOS Sequoia 15.5, Version: 15.5, Size: 3000000KiB, Recommended: YES,
+                                      """;
+                return new ProcessResult(0, output, string.Empty);
+            }
+
+            if (args.StartsWith("info ", StringComparison.Ordinal))
+            {
+                await SoftwareUpdateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+                return new ProcessResult(0, """{ "formulae": [], "casks": [] }""", string.Empty);
+            }
+
+            return new ProcessResult(0, string.Empty, string.Empty);
+        }
+
+        public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
+            (await RunAsync(exe, args, cancellationToken)).StandardOutput;
     }
 }
