@@ -204,7 +204,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
     /// <summary>
     /// Queries the marketplace <c>compatibleUpdates</c> endpoint once for a whole IDE build,
     /// setting each plugin's latest version to the newest one compatible with that build.
-    /// Plugins with no compatible newer version are left untouched (reported as up to date).
+    /// A plugin missing from the answer is labelled when the Marketplace does not list it, and unchecked otherwise.
     /// </summary>
     private async IAsyncEnumerable<(AppRecord App, bool Error)> CheckCompatibleAsync(
         string build,
@@ -380,7 +380,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 .ConfigureAwait(false);
             return response.StatusCode is HttpStatusCode.NotFound;
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogDebug("JetBrains plugin lookup failed for {Id}: {Message}", xmlId, ex.Message);
             return false;

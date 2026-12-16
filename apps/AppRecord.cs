@@ -42,9 +42,9 @@ public sealed class AppRecord(DiscoveredApp app)
 
     /// <summary>
     /// When <c>true</c>, the update status could not be determined — a genuine check failure
-    /// (network/registry error) or an unresolvable package (unpublished local image, private
-    /// registry, no known update source). Such rows are rendered dimmed so they are not mistaken
-    /// for confirmed up-to-date packages.
+    /// (network/registry error) or an unresolvable package (an image that needs a registry login, an
+    /// app with no known update source). Such rows are rendered dimmed so they are not mistaken
+    /// for confirmed up-to-date packages. A package with a known <see cref="NoSourceReason"/> is not unchecked.
     /// </summary>
     public bool CheckFailed { get; set; }
 
