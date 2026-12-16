@@ -324,6 +324,48 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_AppStoreApp_LookupFails_LooksUpToDateButIsNotCacheable()
+    {
+        // Breaks if a failed iTunes lookup becomes an error (e0e1764 keeps it quiet) or becomes cacheable.
+        var handler = new StubHttpMessageHandler().WithStatus("/lookup", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Numbers", bundleId: "com.apple.iWork.Numbers", installed: "2.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.SkipCache).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_IosOnlyApp_StorePageFails_IsNotCacheable()
+    {
+        // Breaks if a failed App Store page request is cached as "no Mac version".
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/lookup", """{ "resultCount": 1, "results": [ { "kind": "software", "version": "5.0", "trackId": 123 } ] }""")
+            .WithStatus("/us/app/id123", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Game", bundleId: "com.example.game", installed: "4.0");
+
+        await Check(scanner, record);
+
+        await Assert.That(record.SkipCache).IsTrue();
+    }
+
+    [Test]
+    public async Task CheckAsync_AppStoreApp_NoResults_IsCacheable()
+    {
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/lookup", """{ "resultCount": 0, "results": [] }""");
+        var scanner = CreateScanner(handler);
+        var record = AppStoreRecord(scanner, "Ghost", bundleId: "com.ghost.app", installed: "1.0.0");
+
+        await Check(scanner, record);
+
+        await Assert.That(record.SkipCache).IsFalse();
+    }
+
+    [Test]
     public async Task CheckAsync_SparkleFeed_NewerVersion_SetsLatestAndBuild()
     {
         const string feed = """
@@ -433,6 +475,39 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task GetCacheKey_NamesTheUpdateSourceOfEachCheckPath()
+    {
+        // Breaks if a key misses its source (two apps would share a result) or if an app already
+        // resolved at scan time is cached.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+        var sparkle = SparkleRecord(scanner, "Widget", "https://x.test/appcast.xml", installed: "5.0");
+        var appStore = AppStoreRecord(scanner, "Pages", "com.apple.iWork.Pages", installed: "14.0");
+        var cask = CaskRecord(scanner, "ChatGPT", path: "/Applications/ChatGPT.app", installed: "1.4.0");
+        cask.App.BundleId = "com.openai.chat";
+        var electron = new AppRecord(new DiscoveredApp(scanner, "Bruno", new AppIdentifier("Application", "Application"), AppKind.App)
+        {
+            InstalledVersion = "2.0",
+            UpdateInfo = "github:usebruno/bruno",
+            Attribute = AppAttribute.App | AppAttribute.ElectronApp,
+        });
+        var manual = new AppRecord(ScannedBundle(scanner, "Tool", path: "/Applications/Tool.app", installed: "1.0"));
+        var brewFormula = new AppRecord(new DiscoveredApp(scanner, "jq", new AppIdentifier("Application", "Library", "Formula"), AppKind.Package)
+        {
+            InstalledVersion = "1.7",
+            LatestVersion = "1.7.1",
+            Attribute = AppAttribute.Library | AppAttribute.HomebrewFormula,
+        });
+
+        await Assert.That(keys.GetCacheKey(sparkle)).IsEqualTo("sparkle|https://x.test/appcast.xml");
+        await Assert.That(keys.GetCacheKey(appStore)).IsEqualTo("itunes|com.apple.iWork.Pages");
+        await Assert.That(keys.GetCacheKey(cask)).IsEqualTo("cask|/Applications/ChatGPT.app|com.openai.chat");
+        await Assert.That(keys.GetCacheKey(electron)).IsEqualTo("electron|github:usebruno/bruno");
+        await Assert.That(keys.GetCacheKey(manual)).IsEqualTo("cask|/Applications/Tool.app|");
+        await Assert.That(keys.GetCacheKey(brewFormula)).IsNull();
+    }
+
+    [Test]
     public async Task CheckAsync_HomebrewCask_NotFound_LeavesUnresolvedWithoutError()
     {
         var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.NotFound);
@@ -444,6 +519,20 @@ public sealed class MacApplicationsScannerTests
         await Assert.That(results.Count).IsEqualTo(1);
         await Assert.That(results[0].Error).IsFalse();
         await Assert.That(record.App.LatestVersion).IsNull();
+    }
+
+    [Test]
+    public async Task CheckAsync_HomebrewCask_ServerError_ReportsError()
+    {
+        // Breaks if a failed Homebrew request reads as "no cask", which the cache would keep for hours.
+        var handler = new StubHttpMessageHandler().WithStatus("/api/cask/ghostcask.json", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = CaskRecord(scanner, "GhostCask", path: "/Applications/GhostCask.app", installed: "1.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsTrue();
     }
 
     [Test]

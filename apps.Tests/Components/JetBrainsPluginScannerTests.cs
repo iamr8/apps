@@ -349,6 +349,23 @@ public sealed class JetBrainsPluginScannerTests
         await Assert.That(kept).IsEquivalentTo(productDirs);
     }
 
+    [Test]
+    public async Task GetCacheKey_IncludesTheOwningIdeBuild()
+    {
+        // Breaks if the key leaves out the build: after an IDE upgrade the old compatible version would be served.
+        var scanner = new JetBrainsPluginScanner(new StubHttpClientFactory(new StubHttpMessageHandler()), NullLogger<JetBrainsPluginScanner>.Instance)
+        {
+            Builds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Rider2026.3"] = "RD-263.100" },
+        };
+        var owned = PluginRecord(scanner, name: "Example", xmlId: "org.example", installed: "1.0.0");
+        owned.App.OwnerId = "Rider2026.3";
+        var orphan = PluginRecord(scanner, name: "Example", xmlId: "org.example", installed: "1.0.0");
+        IScanner keys = scanner;
+
+        await Assert.That(keys.GetCacheKey(owned)).IsEqualTo("RD-263.100|org.example");
+        await Assert.That(keys.GetCacheKey(orphan)).IsEqualTo("|org.example");
+    }
+
     private static JetBrainsPluginScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new StubHttpClientFactory(handler), NullLogger<JetBrainsPluginScanner>.Instance);
 

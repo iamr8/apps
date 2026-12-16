@@ -10,6 +10,8 @@ namespace apps.Tests;
 /// </summary>
 public sealed class CheckOrchestratorTests
 {
+    private static readonly DateTimeOffset Start = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+
     [Test]
     public async Task CheckAsync_TalliesTotalUpdatesAndErrors()
     {
@@ -116,6 +118,154 @@ public sealed class CheckOrchestratorTests
         await Assert.That(total).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task CheckAsync_FreshCacheHit_SkipsScannerAndComparesWithScannedVersion()
+    {
+        // Breaks if a fresh entry still goes to the scanner, or if the cached verdict is reused
+        // instead of comparing the cached latest with the installed version scanned now.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "1.1", null, null);
+        clock.Now = Start.AddHours(1);
+        var scanner = CachingScanner(record =>
+        {
+            record.App.LatestVersion = "9.9";
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.1");
+
+        var (total, updates, errors) = await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(scanner.CheckedNames).IsEmpty();
+        await Assert.That(record.App.LatestVersion).IsEqualTo("1.1");
+        await Assert.That(record.UpdateAvailable).IsFalse();
+        await Assert.That(record.CheckedAt).IsEqualTo(Start);
+        await Assert.That((total, updates, errors)).IsEqualTo((1, 0, 0));
+    }
+
+    [Test]
+    public async Task CheckAsync_CacheMiss_ChecksAndRecordsResult()
+    {
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = CachingScanner(record =>
+        {
+            record.App.LatestVersion = "2.0";
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(scanner.CheckedNames).IsEquivalentTo(new[] { "app" });
+        await Assert.That(record.CheckedAt).IsNull();
+        var (state, entry) = cache.Lookup("S|app");
+        await Assert.That(state).IsEqualTo(CacheState.Fresh);
+        await Assert.That(entry!.Latest).IsEqualTo("2.0");
+    }
+
+    [Test]
+    public async Task CheckAsync_UncheckedResult_IsNotCached()
+    {
+        // Breaks if a result the scanner marks as unchecked is recorded: a fresh hit cannot restore that mark.
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = CachingScanner(record =>
+        {
+            record.CheckFailed = true;
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(cache.Lookup("S|app").State).IsEqualTo(CacheState.Missing);
+    }
+
+    [Test]
+    public async Task CheckAsync_ResultMarkedSkipCache_IsNotCached()
+    {
+        // Breaks if a result that hides a failed lookup is recorded as a real answer.
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = CachingScanner(record =>
+        {
+            record.SkipCache = true;
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(cache.Lookup("S|app").State).IsEqualTo(CacheState.Missing);
+    }
+
+    [Test]
+    public async Task CheckAsync_ErrorWithStaleEntry_UsesStaleValueAndKeepsItsTime()
+    {
+        // Breaks if a failed check drops the stale fallback, hides the error, or stamps a new time.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "2.0", null, null);
+        clock.Now = Start.AddHours(13);
+        var scanner = CachingScanner(record => (record, true));
+        var record = Record(scanner, "app", "1.0");
+
+        var (_, updates, errors) = await BuildOrchestrator(cache, scanner).CheckAsync([record]);
+
+        await Assert.That(scanner.CheckedNames).IsEquivalentTo(new[] { "app" });
+        await Assert.That(record.App.LatestVersion).IsEqualTo("2.0");
+        await Assert.That(record.IsStale).IsTrue();
+        await Assert.That(record.CheckedAt).IsEqualTo(Start);
+        await Assert.That((updates, errors)).IsEqualTo((1, 1));
+        await Assert.That(cache.Lookup("S|app").Entry!.CheckedAt).IsEqualTo(Start);
+    }
+
+    [Test]
+    public async Task CheckAsync_Refresh_IgnoresFreshEntryAndRewritesIt()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "2.0", null, null);
+        clock.Now = Start.AddHours(1);
+        var scanner = CachingScanner(record =>
+        {
+            record.App.LatestVersion = "3.0";
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        await BuildOrchestrator(cache, scanner).CheckAsync([record], refresh: true);
+
+        await Assert.That(scanner.CheckedNames).IsEquivalentTo(new[] { "app" });
+        await Assert.That(record.App.LatestVersion).IsEqualTo("3.0");
+        var entry = cache.Lookup("S|app").Entry!;
+        await Assert.That(entry.Latest).IsEqualTo("3.0");
+        await Assert.That(entry.CheckedAt).IsEqualTo(Start.AddHours(1));
+    }
+
+    [Test]
+    public async Task CheckAsync_AppWithoutKey_IsCheckedEveryRun()
+    {
+        // Breaks if apps whose scanner gives no key are cached anyway; the keyed app proves caching works.
+        var cache = NewCache(new FakeTimeProvider(Start));
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name == "keyed" ? "keyed" : null,
+            OnCheck = record =>
+            {
+                record.App.LatestVersion = "2.0";
+                return (record, false);
+            },
+        };
+        var orchestrator = BuildOrchestrator(cache, scanner);
+
+        await orchestrator.CheckAsync([Record(scanner, "keyed", "1.0"), Record(scanner, "plain", "1.0")]);
+        await orchestrator.CheckAsync([Record(scanner, "keyed", "1.0"), Record(scanner, "plain", "1.0")]);
+
+        await Assert.That(scanner.CheckedNames.Count(n => n == "keyed")).IsEqualTo(1);
+        await Assert.That(scanner.CheckedNames.Count(n => n == "plain")).IsEqualTo(2);
+    }
+
     private static AppRecord Record(
         FakeScanner source,
         string name,
@@ -131,5 +281,21 @@ public sealed class CheckOrchestratorTests
     }
 
     private static CheckOrchestrator BuildOrchestrator(params IScanner[] scanners) =>
-        new(scanners, new LiveProgressRenderer(scanners), NullLogger<CheckOrchestrator>.Instance);
+        BuildOrchestrator(NewCache(new FakeTimeProvider(Start)), scanners);
+
+    private static CheckOrchestrator BuildOrchestrator(CheckCache cache, params IScanner[] scanners) =>
+        new(scanners, cache, new LiveProgressRenderer(scanners), NullLogger<CheckOrchestrator>.Instance);
+
+    // Never loaded or saved: the file path only has to be unique.
+    private static CheckCache NewCache(TimeProvider clock) =>
+        new(Path.Combine(Path.GetTempPath(), $"apps-cache-{Guid.NewGuid():N}.json"), "1.0.0", clock);
+
+    private static FakeScanner CachingScanner(Func<AppRecord, (AppRecord App, bool Error)> onCheck) =>
+        new()
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name,
+            OnCheck = onCheck,
+        };
 }

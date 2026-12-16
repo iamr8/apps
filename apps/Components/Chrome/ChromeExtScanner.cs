@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -69,6 +70,9 @@ public sealed class ChromeExtScanner(IHttpClientFactory httpClientFactory, ILogg
         }
     }
 
+    /// <inheritdoc/>
+    public string? GetCacheKey(AppRecord record) => record.App.PackageId;
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (apps.Length == 0)
@@ -102,6 +106,11 @@ public sealed class ChromeExtScanner(IHttpClientFactory httpClientFactory, ILogg
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogDebug("Chrome update endpoint returned {Status} for {ExtId}", response.StatusCode, extensionId);
+                if (response.StatusCode != HttpStatusCode.NotFound)
+                {
+                    await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
+                }
+
                 return;
             }
 

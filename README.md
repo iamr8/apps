@@ -1,7 +1,8 @@
 # apps
 
 A macOS CLI tool that discovers every installed application, SDK, runtime, developer tool, and library on your Mac and
-checks each one for available updates. All state is in-memory -- every run re-scans and re-checks from scratch.
+checks each one for available updates. Every run re-scans from scratch. Recent update-check results are cached for
+up to 12 hours, and `--refresh` checks everything again.
 
 The tool is **non-destructive**: it reports what is outdated but never performs updates itself.
 
@@ -46,6 +47,7 @@ apps                    # scan + check for updates (show only outdated)
 apps --all | -a         # show all apps (outdated + up-to-date)
 apps --kind | -k <kind> # show all apps of a specific kind
 apps --dry-run | -d     # scan only -- discover apps without checking for updates
+apps --refresh | -r     # ignore cached update checks and check every app again
 apps --pin | -p <name>  # pin a package at its current version (suppresses updates)
 apps --unpin <name>     # remove a pin from a package
 apps --install          # install "apps" to /usr/local/bin so it can be run from anywhere

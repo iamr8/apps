@@ -68,6 +68,9 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
         }
     }
 
+    /// <inheritdoc/>
+    public string? GetCacheKey(AppRecord record) => (record.App.PackageId ?? record.App.Name).ToLowerInvariant();
+
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (apps.Length == 0)

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -144,6 +145,43 @@ public sealed partial class MacApplicationsScanner(
             logger.LogDebug("Failed to resolve update information for {AppName}, skipping (errored: {Errored})", record.App.Name, errored);
             yield return (record, errored);
         }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Follows the order of <c>CheckAppAsync</c>. An app with no update method of its own is looked
+    /// up as a Homebrew cask, so its key is the path and bundle id that cask lookup derives from.
+    /// Apps whose latest version came from local Homebrew or softwareupdate data cost no request.
+    /// </remarks>
+    public string? GetCacheKey(AppRecord record)
+    {
+        var app = record.App;
+        if (app.LatestVersion is not null || app.Attribute.HasFlag(AppAttribute.PwaApp))
+        {
+            return null;
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.HomebrewCask) || app.Attribute.HasFlag(AppAttribute.HomebrewFormula))
+        {
+            return $"cask|{app.Path}|{app.BundleId}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.SparkleFeed))
+        {
+            return $"sparkle|{app.UpdateInfo}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.ElectronApp) && !app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            return $"electron|{app.UpdateInfo}";
+        }
+
+        if (app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            return $"itunes|{app.BundleId}";
+        }
+
+        return $"cask|{app.Path}|{app.BundleId}";
     }
 
     /// <summary>
@@ -885,7 +923,7 @@ public sealed partial class MacApplicationsScanner(
             // gate from Mac (the Mac App Store can install an older build), so resolve the real
             // Mac-installable version from the App Store product page rendered in Mac context.
             var macVersion = resp.TrackId > 0
-                ? await GetMacInstallableVersionAsync(resp.TrackId, cancellationToken).ConfigureAwait(false)
+                ? await GetMacInstallableVersionAsync(record, resp.TrackId, cancellationToken).ConfigureAwait(false)
                 : null;
 
             if (macVersion is not null)
@@ -909,6 +947,7 @@ public sealed partial class MacApplicationsScanner(
                 "iTunes lookup failed for {App}: {Message}",
                 record.App.Name,
                 ex.Message);
+            record.SkipCache = true;
             return true; // fail as "up-to-date" to avoid false positives on lookup failure, which is often transient and non-critical
         }
     }
@@ -917,9 +956,13 @@ public sealed partial class MacApplicationsScanner(
     /// Resolves the Mac-installable version of an iOS / iPad App Store app from its App Store
     /// product page rendered in Mac context (<c>?platform=mac</c>). The iTunes Search API only
     /// exposes the iOS version, which Apple may gate from Mac; the product page's most-recent
-    /// version reflects what the Mac App Store will actually install. Returns <c>null</c> on any failure.
+    /// version reflects what the Mac App Store will actually install. Returns <c>null</c> on any failure,
+    /// and marks a failed request on <paramref name="record"/> so the result is not cached.
     /// </summary>
-    private async Task<string?> GetMacInstallableVersionAsync(long trackId, CancellationToken cancellationToken)
+    private async Task<string?> GetMacInstallableVersionAsync(
+        AppRecord record,
+        long trackId,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -927,6 +970,7 @@ public sealed partial class MacApplicationsScanner(
             using var response = await client.GetAsync($"/us/app/id{trackId}?platform=mac", cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                record.SkipCache = true;
                 return null;
             }
 
@@ -936,6 +980,7 @@ public sealed partial class MacApplicationsScanner(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogDebug(ex, "Failed to fetch Mac App Store page for track {TrackId}", trackId);
+            record.SkipCache = true;
             return null;
         }
     }
@@ -1025,8 +1070,8 @@ public sealed partial class MacApplicationsScanner(
     /// <summary>
     /// Fetches a single cask by <paramref name="token"/> and returns its version only when the
     /// cask's artifacts resolve to <paramref name="record"/> (path / bundle id). Returns <c>null</c>
-    /// on any failure (network, 404, parse error) or when the cask installs a different bundle, so a
-    /// wrong-token collision is never misreported as this app's update.
+    /// on a 404, a parse error, or when the cask installs a different bundle, so a wrong-token
+    /// collision is never misreported as this app's update. Throws on any other failed request.
     /// </summary>
     private async Task<(string LatestVersion, string? Description)?> TryResolveCaskAsync(
         HttpClient client,
@@ -1037,6 +1082,11 @@ public sealed partial class MacApplicationsScanner(
         try
         {
             using var response = await client.GetAsync($"/api/cask/{token}.json", cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             var result = await JsonSerializer.DeserializeAsync(stream, MacOsApplicationsJsonContext.Default.BrewCaskRecord, cancellationToken).ConfigureAwait(false);
@@ -1105,9 +1155,9 @@ public sealed partial class MacApplicationsScanner(
 
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (JsonException ex)
         {
-            logger.LogDebug(ex, "Failed to fetch cask version from Homebrew API for '{Token}'", token);
+            logger.LogDebug(ex, "Failed to parse cask '{Token}' from Homebrew API", token);
             return null;
         }
     }

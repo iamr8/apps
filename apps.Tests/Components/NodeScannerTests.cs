@@ -127,6 +127,34 @@ public sealed class NodeScannerTests
         await Assert.That(handler.Requests).IsEmpty();
     }
 
+    [Test]
+    public async Task CheckAsync_WhenRegistryFails_ReportsError()
+    {
+        // Breaks if a server error reads as "no such package", which the cache would keep for hours.
+        var handler = new StubHttpMessageHandler().WithStatus("/lodash/latest", HttpStatusCode.ServiceUnavailable);
+        var scanner = CreateScanner(handler);
+        var record = NpmRecord(scanner, "lodash", installed: "1.0.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsTrue();
+    }
+
+    [Test]
+    public async Task GetCacheKey_NamesThePackageAndSkipsTheSdk()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var sdk = new AppRecord(new DiscoveredApp(scanner, "node", new AppIdentifier("Node", "Node", "Sdk"), AppKind.DevTool)
+        {
+            InstalledVersion = "20.0.0",
+            Attribute = AppAttribute.DevTool | AppAttribute.Sdk,
+        });
+        IScanner keys = scanner;
+
+        await Assert.That(keys.GetCacheKey(NpmRecord(scanner, "@scope/pkg", installed: "1.0.0"))).IsEqualTo("npm|@scope/pkg");
+        await Assert.That(keys.GetCacheKey(sdk)).IsNull();
+    }
+
     private static NodeScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<NodeScanner>.Instance);
 

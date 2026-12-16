@@ -278,6 +278,15 @@ public sealed class VsCodeExtScannerTests
         await Assert.That(handler.Requests.Count).IsEqualTo(1);
     }
 
+    [Test]
+    public async Task GetCacheKey_NamesTheExtensionIdCaseInsensitively()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        IScanner keys = scanner;
+
+        await Assert.That(keys.GetCacheKey(ExtensionRecord(scanner, "MS-Python.Python", "1.0.0"))).IsEqualTo("ms-python.python");
+    }
+
     private static VsCodeExtScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<VsCodeExtScanner>.Instance);
 

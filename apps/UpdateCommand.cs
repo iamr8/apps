@@ -28,6 +28,11 @@ public static class UpdateCommand
         Description = "Scan only — show discovered apps without checking for updates"
     };
 
+    private static readonly Option<bool> OPTION_refresh = new("--refresh", "-r")
+    {
+        Description = "Ignore cached update checks and check every app again"
+    };
+
     private static readonly Option<string?> OPTION_pin = new("--pin", "-p")
     {
         Description = "Pin a package at its current version to suppress update notifications"
@@ -61,6 +66,7 @@ public static class UpdateCommand
         rootCmd.Options.Add(OPTION_all);
         rootCmd.Options.Add(OPTION_kind);
         rootCmd.Options.Add(OPTION_dryRun);
+        rootCmd.Options.Add(OPTION_refresh);
         rootCmd.Options.Add(OPTION_pin);
         rootCmd.Options.Add(OPTION_unpin);
         rootCmd.Options.Add(OPTION_install);
@@ -153,6 +159,7 @@ public static class UpdateCommand
                 ScopeKind = kind,
                 ShowAll = allArg || kind is not null,
                 DryRun = dryRunArg,
+                Refresh = parseResult.GetValue(OPTION_refresh),
                 PinPackage = pinArg,
                 UnpinPackage = unpinArg
             };
