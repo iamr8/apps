@@ -287,6 +287,52 @@ public sealed class VsCodeExtScannerTests
         await Assert.That(keys.GetCacheKey(ExtensionRecord(scanner, "MS-Python.Python", "1.0.0"))).IsEqualTo("ms-python.python");
     }
 
+    [Test]
+    public async Task ParseVsixExtensionIds_ReadsOnlyExtensionsInstalledFromVsix()
+    {
+        // Breaks if an extension installed from the Marketplace is taken for a VSIX one, or the reverse.
+        const string json = """
+            [
+              { "identifier": { "id": "local.csharp-extended-tooltips" }, "metadata": { "source": "vsix" } },
+              { "identifier": { "id": "ms-python.python" }, "metadata": { "source": "gallery" } },
+              { "identifier": { "id": "no.metadata" } }
+            ]
+            """;
+
+        var ids = VsCodeExtScanner.ParseVsixExtensionIds(json);
+
+        await Assert.That(ids.Count).IsEqualTo(1);
+        await Assert.That(ids.Contains("LOCAL.csharp-extended-tooltips")).IsTrue();
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("not json")]
+    public async Task ParseVsixExtensionIds_EmptyOrInvalid_ReturnsEmpty(string json)
+    {
+        await Assert.That(VsCodeExtScanner.ParseVsixExtensionIds(json).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CheckAsync_VsixExtension_LabelsItWithoutAskingTheMarketplace()
+    {
+        // Breaks if an extension with no update source is sent to the Marketplace or left without a result.
+        var handler = new StubHttpMessageHandler();
+        var scanner = CreateScanner(handler);
+        var record = ExtensionRecord(scanner, "local.csharp-extended-tooltips", "0.1.0");
+        record.App.UpdateInfo = null;
+        IScanner keys = scanner;
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.NoSourceReason).IsEqualTo("installed from VSIX");
+        await Assert.That(handler.Requests).IsEmpty();
+        await Assert.That(keys.GetCacheKey(record)).IsNull();
+    }
+
     private static VsCodeExtScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<VsCodeExtScanner>.Instance);
 

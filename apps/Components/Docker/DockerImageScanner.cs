@@ -155,9 +155,9 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
 
             if (response.StatusCode is System.Net.HttpStatusCode.NotFound)
             {
-                // Tag/repo not on Docker Hub (e.g. a locally-built image) — unresolvable, not a failure.
-                logger.LogDebug("Docker Hub has no tag {Image}; treating as unresolvable", imageRef);
-                record.CheckFailed = true;
+                // Tag/repo not on Docker Hub (e.g. a locally-built image): there is nothing to compare against.
+                logger.LogDebug("Docker Hub has no tag {Image}", imageRef);
+                record.NoSourceReason = "not on Docker Hub";
                 await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
                 return;
             }

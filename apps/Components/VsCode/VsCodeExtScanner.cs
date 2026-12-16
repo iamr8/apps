@@ -56,6 +56,7 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
 
         var displayNames = BuildDisplayNameIndex();
         var disabledIds = await ReadDisabledExtensionIdsAsync(cancellationToken).ConfigureAwait(false);
+        var vsixIds = await ReadVsixExtensionIdsAsync(cancellationToken).ConfigureAwait(false);
 
         foreach (var line in result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -63,22 +64,35 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
             if (app is not null)
             {
                 app.IsDisabled = disabledIds.Contains(app.PackageId!);
+                if (vsixIds.Contains(app.PackageId!))
+                {
+                    // Installed from a VSIX file, so the Marketplace is not its update source.
+                    app.UpdateInfo = null;
+                }
+
                 yield return app;
             }
         }
     }
 
     /// <inheritdoc/>
-    public string? GetCacheKey(AppRecord record) => (record.App.PackageId ?? record.App.Name).ToLowerInvariant();
+    public string? GetCacheKey(AppRecord record) => record.App.UpdateInfo is null ? null : (record.App.PackageId ?? record.App.Name).ToLowerInvariant();
 
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        if (apps.Length == 0)
+        foreach (var record in apps.Where(a => a.App.UpdateInfo is null))
+        {
+            record.NoSourceReason = "installed from VSIX";
+            yield return (record, false);
+        }
+
+        var gallery = apps.Where(a => a.App.UpdateInfo is not null).ToArray();
+        if (gallery.Length == 0)
         {
             yield break;
         }
 
-        await foreach (var (record, error) in apps.Chunk(20).WhenAll<AppRecord[], (AppRecord App, bool Error)>(FetchBatchAsync, cancellationToken: cancellationToken))
+        await foreach (var (record, error) in gallery.Chunk(20).WhenAll<AppRecord[], (AppRecord App, bool Error)>(FetchBatchAsync, cancellationToken: cancellationToken))
         {
             yield return (record, error);
         }
@@ -143,6 +157,25 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
             {
                 await writer.WriteAsync((record, true)!, cancellationToken).ConfigureAwait(false);
             }
+        }
+    }
+
+    private async Task<HashSet<string>> ReadVsixExtensionIdsAsync(CancellationToken cancellationToken)
+    {
+        var path = Path.Combine(ExtensionsRoot, "extensions.json");
+        if (!File.Exists(path))
+        {
+            return ParseVsixExtensionIds("");
+        }
+
+        try
+        {
+            return ParseVsixExtensionIds(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+        }
+        catch (IOException ex)
+        {
+            logger.LogDebug("Cannot read {Path}: {Message}", path, ex.Message);
+            return ParseVsixExtensionIds("");
         }
     }
 
@@ -354,6 +387,32 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
     /// </summary>
     /// <param name="json">The stored value, or an empty string when no extension is disabled.</param>
     /// <returns>The disabled extension IDs.</returns>
+    /// <summary>
+    /// Reads the IDs of the extensions installed from a VSIX file from VS Code's <c>extensions.json</c>.
+    /// </summary>
+    /// <param name="json">The content of <c>extensions.json</c>.</param>
+    /// <returns>The IDs whose install source is <c>vsix</c>, or an empty set when the content is not valid.</returns>
+    internal static HashSet<string> ParseVsixExtensionIds(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        try
+        {
+            var entries = JsonSerializer.Deserialize(json, VsCodeJsonContext.Default.VsCodeInstalledExtensionArray);
+            return (entries ?? [])
+                .Where(entry => entry.Metadata?.Source == "vsix" && !string.IsNullOrWhiteSpace(entry.Identifier?.Id))
+                .Select(entry => entry.Identifier!.Id!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
     internal static HashSet<string> ParseDisabledExtensionIds(string json)
     {
         if (string.IsNullOrWhiteSpace(json))

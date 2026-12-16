@@ -128,8 +128,9 @@ public sealed class DockerImageScannerTests
     }
 
     [Test]
-    public async Task CheckAsync_WhenRegistryReturns404_MarksUncheckedWithoutError()
+    public async Task CheckAsync_TagNotOnDockerHub_LabelsItInsteadOfMarkingUnchecked()
     {
+        // Breaks if a tag Docker Hub does not have (a local build) still counts as unchecked or loses its label.
         var handler = new StubHttpMessageHandler()
             .WithStatus("/v2/repositories/library/ghost/tags/latest", HttpStatusCode.NotFound);
         var scanner = CreateScanner(handler);
@@ -137,9 +138,9 @@ public sealed class DockerImageScannerTests
 
         var results = await Check(scanner, record);
 
-        // A repo/tag absent from Docker Hub (e.g. a locally-built image) is unresolvable, not a failure.
         await Assert.That(results[0].Error).IsFalse();
-        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.NoSourceReason).IsEqualTo("not on Docker Hub");
         await Assert.That(record.App.LatestVersion).IsNull();
     }
 

@@ -59,6 +59,12 @@ public sealed class AppRecord(DiscoveredApp app)
     /// </summary>
     public string? ManagedBy { get; set; }
 
+    /// <summary>
+    /// Why the app has no public update source, such as <c>not on Docker Hub</c>. An app with a known
+    /// reason is not counted as unchecked. <see langword="null"/> when there is none.
+    /// </summary>
+    public string? NoSourceReason { get; set; }
+
     public List<AppRecord>? SubApps => App.SubApps?.Select(c => From(new KeyValuePair<string, DiscoveredApp>(c.Name, c))).ToList() ?? null;
 
     public DiscoveredApp App { get; init; } = app;

@@ -92,9 +92,33 @@ internal sealed class VsCodeDisabledExtension
     public string? Id { get; init; }
 }
 
+/// <summary>An entry of VS Code's <c>extensions.json</c>: the extension's ID and where it was installed from.</summary>
+internal sealed class VsCodeInstalledExtension
+{
+    [JsonPropertyName("identifier")]
+    public VsCodeExtensionIdentifier? Identifier { get; init; }
+
+    [JsonPropertyName("metadata")]
+    public VsCodeExtensionMetadata? Metadata { get; init; }
+}
+
+internal sealed class VsCodeExtensionIdentifier
+{
+    [JsonPropertyName("id")]
+    public string? Id { get; init; }
+}
+
+internal sealed class VsCodeExtensionMetadata
+{
+    /// <summary><c>gallery</c> for the Marketplace, <c>vsix</c> for a VSIX file.</summary>
+    [JsonPropertyName("source")]
+    public string? Source { get; init; }
+}
+
 [JsonSerializable(typeof(VsCodePackageJson))]
 [JsonSerializable(typeof(VsCodeQueryRequest))]
 [JsonSerializable(typeof(VsCodeQueryResponse))]
 [JsonSerializable(typeof(VsCodeDisabledExtension[]))]
+[JsonSerializable(typeof(VsCodeInstalledExtension[]))]
 internal sealed partial class VsCodeJsonContext : JsonSerializerContext;
 
