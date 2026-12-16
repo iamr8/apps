@@ -103,6 +103,11 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
+      # The default Xcode 16 makes the NativeAOT targets link with -ld_classic, which fails on
+      # unaligned pointers in the osx-x64 runtime. Xcode 26 uses the new linker, which only warns.
+      - name: Select Xcode 26
+        run: sudo xcode-select -s "$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -1)"
+
       # AOT publish with -r is inherently self-contained, and the csproj reads the version from the
       # VERSION file at build time, so neither --self-contained nor -p:Version is needed. Tests and
       # warnings-as-errors already ran once in the `test` job, so this job only produces the binary.
