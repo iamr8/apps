@@ -260,6 +260,51 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task ScanAsync_StartsBrewInfoWithoutWaitingForAppDiscovery()
+    {
+        // Breaks if brew info starts only after every app bundle is read: the wait inside the loop then times out.
+        var root = Path.Combine(Path.GetTempPath(), $"apps-root-{Guid.NewGuid():N}");
+        var contents = Directory.CreateDirectory(Path.Combine(root, "Slow.app", "Contents")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(contents, "Info.plist"), """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict>
+              <key>CFBundleName</key><string>Slow</string>
+              <key>CFBundleIdentifier</key><string>com.example.slow</string>
+              <key>CFBundleShortVersionString</key><string>1.0</string>
+            </dict></plist>
+            """);
+        var runner = new BrewInfoOrderRunner();
+        var scanner = new MacApplicationsScanner(
+            new PlistReader(NullLogger<PlistReader>.Instance),
+            runner,
+            new StubHttpClientFactory(new StubHttpMessageHandler()),
+            NullLogger<MacApplicationsScanner>.Instance)
+        {
+            BrewExecutablePath = "/opt/homebrew/bin/brew",
+            AppRoots = new Dictionary<string, bool> { [root] = false },
+        };
+
+        try
+        {
+            var sawApp = false;
+            await foreach (var app in scanner.ScanAsync())
+            {
+                if (app.Name == "Slow")
+                {
+                    sawApp = true;
+                    await runner.BrewInfoStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+            }
+
+            await Assert.That(sawApp).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
     public async Task ParseBrewInfo_CommandFailed_ReturnsNull()
     {
         await Assert.That(MacApplicationsScanner.ParseBrewInfo("{}", success: false)).IsNull();
@@ -1047,6 +1092,25 @@ public sealed class MacApplicationsScannerTests
     /// Holds <c>brew info</c> until <c>softwareupdate</c> has started, so a scan that runs them one
     /// after the other fails with a timeout instead of passing.
     /// </summary>
+    private sealed class BrewInfoOrderRunner : IProcessRunner
+    {
+        public TaskCompletionSource BrewInfoStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
+        {
+            if (args.StartsWith("info ", StringComparison.Ordinal))
+            {
+                BrewInfoStarted.TrySetResult();
+                return Task.FromResult(new ProcessResult(0, """{ "formulae": [], "casks": [] }""", string.Empty));
+            }
+
+            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+        }
+
+        public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
+            (await RunAsync(exe, args, cancellationToken)).StandardOutput;
+    }
+
     private sealed class SoftwareUpdateOrderRunner : IProcessRunner
     {
         public TaskCompletionSource SoftwareUpdateStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

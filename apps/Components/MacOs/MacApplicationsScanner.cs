@@ -55,6 +55,12 @@ public sealed partial class MacApplicationsScanner(
         init => _brewExecutablePath = value;
     }
 
+    /// <summary>The app folders to scan, each flagged when it holds system apps. Settable in tests to skip the filesystem probe.</summary>
+    internal Dictionary<string, bool> AppRoots
+    {
+        init => _appsExecutablePaths = value;
+    }
+
     public string Name => "Application";
 
     /// <inheritdoc/>
@@ -96,8 +102,9 @@ public sealed partial class MacApplicationsScanner(
     /// <inheritdoc/>
     public async IAsyncEnumerable<DiscoveredApp> ScanAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        // Started first: it needs nothing from the app or Homebrew scan and can take seconds.
+        // Started first: neither needs anything from the app scan, and each can take seconds.
         var softwareUpdates = ReadSoftwareUpdatesAsync(cancellationToken);
+        var brewInfo = ReadBrewInfoAsync(cancellationToken);
 
         await foreach (var app in EnumerateApps(cancellationToken))
         {
@@ -105,7 +112,7 @@ public sealed partial class MacApplicationsScanner(
             yield return app;
         }
 
-        await foreach (var app in EnumerateHomebrew(cancellationToken))
+        await foreach (var app in EnumerateHomebrew(brewInfo))
         {
             yield return app;
         }
@@ -451,31 +458,45 @@ public sealed partial class MacApplicationsScanner(
         }
     }
 
-    private async IAsyncEnumerable<DiscoveredApp> EnumerateHomebrew([EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <summary>
+    /// Refreshes the Homebrew API cache when it is stale, then reads every installed formula and cask.
+    /// Returns <see langword="null"/> when Homebrew is missing or its output cannot be read.
+    /// </summary>
+    private async Task<BrewInfoRoot?> ReadBrewInfoAsync(CancellationToken cancellationToken)
     {
         if (_brewExecutablePath is null)
         {
             logger.LogWarning("Homebrew executable not found, skipping Homebrew packages");
-            yield break;
+            return null;
         }
 
         await RefreshBrewApiCacheIfStaleAsync(
-                _brewExecutablePath!,
+                _brewExecutablePath,
                 ResolveBrewApiCacheDir(),
                 DateTimeOffset.UtcNow,
                 ResolveBrewCacheMaxAge(),
                 cancellationToken)
             .ConfigureAwait(false);
 
-        // Run all three commands concurrently — descriptions are a bonus and failures are non-fatal.
-        var infoTask = runner.RunAsync(_brewExecutablePath!, "info --json=v2 --installed", cancellationToken);
-
-        var infoResult = await infoTask.ConfigureAwait(false);
-
+        var infoResult = await runner.RunAsync(_brewExecutablePath, "info --json=v2 --installed", cancellationToken).ConfigureAwait(false);
         var packages = ParseBrewInfo(infoResult);
         if (packages is null)
         {
             logger.LogWarning("Failed to parse Homebrew info output, skipping Homebrew packages");
+        }
+
+        return packages;
+    }
+
+    /// <summary>
+    /// Emits installed formulae and casks from <paramref name="brewInfo"/>. Casks are matched against the
+    /// apps already scanned, so this runs after the app scan.
+    /// </summary>
+    private async IAsyncEnumerable<DiscoveredApp> EnumerateHomebrew(Task<BrewInfoRoot?> brewInfo)
+    {
+        var packages = await brewInfo.ConfigureAwait(false);
+        if (packages is null)
+        {
             yield break;
         }
 
