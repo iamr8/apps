@@ -250,6 +250,9 @@ VERSION          ← contains e.g. "1.2.0" (no "v" prefix, no trailing newline b
    (`osx-arm64`, `osx-x64`), creates the `vX.Y.Z` tag as the release anchor, and publishes the GitHub
    Release. If `VERSION` is lower than or equal to the highest release, **the run fails** — so bump
    `VERSION` as part of the `develop` -> `main` release PR.
+5. A `VERSION` with a pre-release suffix (e.g. `0.2.0-beta.1`) is published as a GitHub pre-release, so it
+   never becomes "Latest" and `apps --upgrade` does not offer it. Versions compare in SemVer order:
+   `0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`.
 
 The version is **not** driven by git tags: pushing a tag no longer starts a release, and there is no
 `tag.yml`. The `VERSION` file on `main` is the single source of truth. The tag is created by the release
