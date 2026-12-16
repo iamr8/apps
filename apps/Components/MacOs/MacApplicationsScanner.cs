@@ -202,7 +202,8 @@ public sealed partial class MacApplicationsScanner(
             return $"sparkle|{app.UpdateInfo}";
         }
 
-        if (app.Attribute.HasFlag(AppAttribute.ElectronApp) && !app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        // An Electron app without a feed falls back to the cask lookup, so it takes the cask key below.
+        if (app.Attribute.HasFlag(AppAttribute.ElectronApp) && !app.Attribute.HasFlag(AppAttribute.AppStoreApp) && app.UpdateInfo is not null)
         {
             return $"electron|{app.UpdateInfo}";
         }
