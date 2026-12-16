@@ -76,6 +76,24 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    [Arguments("19.9903.1", "19.28495.1,be6e82c9", true)]
+    [Arguments("1.2,aaa", "1.2,bbb", false)]
+    [Arguments("2.0", "1.9,ccc", false)]
+    public async Task IsEffectivelyOutdated_IgnoresCaskBuildSuffix(string installed, string latest, bool expected)
+    {
+        // Breaks if the ",<build>" part Homebrew casks add is compared as text: 19.9903.1 then sorts after
+        // 19.28495.1, so a real update is listed without its arrow.
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "app", new AppIdentifier("S", "S"), AppKind.App)
+        {
+            Attribute = AppAttribute.App,
+            InstalledVersion = installed,
+            LatestVersion = latest,
+        });
+
+        await Assert.That(LiveProgressRenderer.IsEffectivelyOutdated(record)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Checklist_ScanFailureRemainsFailedAfterCheckStage()
     {
         var scanner = new FakeScanner { Name = "Broken" };

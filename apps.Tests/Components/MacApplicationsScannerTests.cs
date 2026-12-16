@@ -520,6 +520,24 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task GetCacheKey_ElectronAppWithoutUpdateFeed_UsesItsOwnCaskKey()
+    {
+        // Breaks if Electron apps without a feed share one "electron|" key: the last app checked then
+        // overwrites the cached latest version of all the others.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        AppRecord Electron(string name, string bundleId) => new(new DiscoveredApp(scanner, name, new AppIdentifier("Application", "Application"), AppKind.App)
+        {
+            InstalledVersion = "1.0",
+            Path = $"/Applications/{name}.app",
+            BundleId = bundleId,
+            Attribute = AppAttribute.App | AppAttribute.ElectronApp,
+        });
+
+        await Assert.That(scanner.GetCacheKey(Electron("ChatGPT", "com.openai.chat"))).IsEqualTo("cask|/Applications/ChatGPT.app|com.openai.chat");
+        await Assert.That(scanner.GetCacheKey(Electron("Claude", "com.anthropic.claudefordesktop"))).IsEqualTo("cask|/Applications/Claude.app|com.anthropic.claudefordesktop");
+    }
+
+    [Test]
     public async Task GetCacheKey_NamesTheUpdateSourceOfEachCheckPath()
     {
         // Breaks if a key misses its source (two apps would share a result) or if an app already
