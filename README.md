@@ -52,6 +52,7 @@ apps --pin | -p <name>  # pin a package at its current version (suppresses updat
 apps --unpin <name>     # remove a pin from a package
 apps --install          # install "apps" to /usr/local/bin so it can be run from anywhere
 apps --upgrade | -u     # update "apps" to the latest version if a newer one is available
+apps --upgrade --pre    # also update to a pre-release version
 apps --version | -v     # show the current version of apps
 ```
 

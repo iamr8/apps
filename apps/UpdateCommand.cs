@@ -53,6 +53,11 @@ public static class UpdateCommand
         Description = "Update apps to the latest version if a newer one is available"
     };
 
+    private static readonly Option<bool> OPTION_pre = new("--pre")
+    {
+        Description = "With --upgrade, also update to a pre-release version"
+    };
+
     private static readonly Option<bool> OPTION_version = new("--version", "-v")
     {
         Description = "Show the current version of apps"
@@ -71,6 +76,7 @@ public static class UpdateCommand
         rootCmd.Options.Add(OPTION_unpin);
         rootCmd.Options.Add(OPTION_install);
         rootCmd.Options.Add(OPTION_upgrade);
+        rootCmd.Options.Add(OPTION_pre);
 
         // RootCommand ships a built-in --version option; remove it so our own
         // --version / -v takes over with consistent output and the -v alias.
@@ -90,22 +96,31 @@ public static class UpdateCommand
                 return 0;
             }
 
+            var preArg = parseResult.GetValue(OPTION_pre);
+            if (preArg && !parseResult.GetValue(OPTION_upgrade))
+            {
+                await Console.Error.WriteLineAsync("Error: --pre can only be used with --upgrade.");
+                return 1;
+            }
+
             if (parseResult.GetValue(OPTION_upgrade))
             {
                 Console.WriteLine($"apps v{SelfUpdateChecker.CurrentVersion}");
                 var httpFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
-                var info = await SelfUpdateChecker.FetchLatestReleaseAsync(httpFactory, cancellationToken);
+                var info = await SelfUpdateChecker.FetchLatestReleaseAsync(httpFactory, preArg, cancellationToken);
 
                 switch (info.Result)
                 {
                     case SelfUpdateResult.UpToDate:
                         Console.WriteLine($"\e[32m✓ You're on the latest version.\e[0m");
+                        PrintPrereleaseHint(info.NewerPrerelease);
                         return 0;
                     case SelfUpdateResult.CheckFailed:
                         Console.WriteLine("Couldn't check for updates — try again later.");
                         return 1;
                     case SelfUpdateResult.UpdateAvailable:
                         Console.WriteLine($"\e[33m⚡ A new version is available: v{info.LatestVersion} (current: v{SelfUpdateChecker.CurrentVersion})\e[0m");
+                        PrintPrereleaseHint(info.NewerPrerelease);
                         PrintChangelog(info.Changelog);
                         var upgraded = await SelfUpdater.PerformUpgradeAsync(httpFactory, info, cancellationToken);
                         return upgraded ? 0 : 1;
@@ -244,6 +259,15 @@ public static class UpdateCommand
     {
         Console.WriteLine($"Installed to {InstallPath}");
         Console.WriteLine("You can now run 'apps' from any directory.");
+    }
+
+    /// <summary>Tells a stable user about a newer pre-release, which plain <c>--upgrade</c> does not install.</summary>
+    private static void PrintPrereleaseHint(string? version)
+    {
+        if (version is not null)
+        {
+            Console.WriteLine($"\e[2m  v{version} is available as a pre-release. Run apps --upgrade --pre to install it.\e[0m");
+        }
     }
 
     /// <summary>Prints the release changelog (the GitHub release body) under a dim header, when present.</summary>
