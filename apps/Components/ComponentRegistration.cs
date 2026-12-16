@@ -5,6 +5,7 @@ using apps.Components.Go;
 using apps.Components.JetBrains;
 using apps.Components.MacOs;
 using apps.Components.Node;
+using apps.Components.VersionedCli;
 using apps.Components.VsCode;
 using apps.Components.Windows;
 
@@ -31,6 +32,7 @@ public static class ComponentRegistration
         services.AddMacOs();
         services.AddWindows();
         services.AddChrome();
+        services.AddVersionedCli();
         return services;
     }
 }
