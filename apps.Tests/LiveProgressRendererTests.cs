@@ -61,6 +61,21 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    [Arguments(null, null)]
+    [Arguments("macOS", "updated by macOS")]
+    [Arguments("/Users/me/.local/bin/claude", "managed by claude")]
+    public async Task FormatManagedBy_NamesWhatUpdatesTheApp(string? managedBy, string? expected)
+    {
+        // Breaks if the note is missing, or shows the whole path, which is too wide to fit beside the version.
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "app", new AppIdentifier("S", "S"), AppKind.App) { Attribute = AppAttribute.App })
+        {
+            ManagedBy = managedBy,
+        };
+
+        await Assert.That(LiveProgressRenderer.FormatManagedBy(record)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task Checklist_ScanFailureRemainsFailedAfterCheckStage()
     {
         var scanner = new FakeScanner { Name = "Broken" };
