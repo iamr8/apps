@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -203,7 +204,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
     /// <summary>
     /// Queries the marketplace <c>compatibleUpdates</c> endpoint once for a whole IDE build,
     /// setting each plugin's latest version to the newest one compatible with that build.
-    /// Plugins with no compatible newer version are left untouched (reported as up to date).
+    /// A plugin missing from the answer is labelled when the Marketplace does not list it, and unchecked otherwise.
     /// </summary>
     private async IAsyncEnumerable<(AppRecord App, bool Error)> CheckCompatibleAsync(
         string build,
@@ -267,10 +268,16 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
             {
                 record.App.LatestVersion = version;
             }
+            else if (record.App.UpdateInfo is { } missingId && await IsUnlistedAsync(missingId, cancellationToken).ConfigureAwait(false))
+            {
+                // Not on the Marketplace (an internal plugin): there is nothing to compare against. The label is
+                // not cached, because a cache hit would show the plugin as up to date without it.
+                record.NoSourceReason = "not on Marketplace";
+                record.SkipCache = true;
+            }
             else
             {
-                // No build-compatible version listed on the marketplace (unlisted/internal plugin) —
-                // we can't confirm its update status, so mark it unchecked rather than implying it's current.
+                // Listed, but with no version compatible with this build: its status is unknown.
                 record.CheckFailed = true;
             }
 
@@ -357,6 +364,27 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
 
         var id = searchResult?.Id;
         return id.HasValue ? id.Value.ToString() : null;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> only when the plugin repository answers 404 for the plugin's XML ID.
+    /// Any other answer, or a failed request, leaves the plugin's status unknown.
+    /// </summary>
+    private async Task<bool> IsUnlistedAsync(string xmlId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = httpClientFactory.CreateClient("jetbrains");
+            using var response = await client
+                .GetAsync($"/api/plugins?xmlId={Uri.EscapeDataString(xmlId)}&family=intellij&size=1", cancellationToken)
+                .ConfigureAwait(false);
+            return response.StatusCode is HttpStatusCode.NotFound;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug("JetBrains plugin lookup failed for {Id}: {Message}", xmlId, ex.Message);
+            return false;
+        }
     }
 
     private static bool IsNumeric(string value)

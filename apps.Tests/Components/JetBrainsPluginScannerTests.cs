@@ -366,6 +366,51 @@ public sealed class JetBrainsPluginScannerTests
         await Assert.That(keys.GetCacheKey(orphan)).IsEqualTo("|org.example");
     }
 
+    [Test]
+    public async Task CheckAsync_PluginNotOnMarketplace_LabelsItAndSkipsCache()
+    {
+        // Breaks if a plugin the Marketplace does not know (404) still counts as unchecked, or if its
+        // label is cached away: a cache hit would show it as up to date without the label.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/api/search/compatibleUpdates", "[]")
+            .WithStatus("/api/plugins", HttpStatusCode.NotFound);
+        var record = OwnedPluginRecord(handler, out var scanner);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.SkipCache).IsTrue();
+        await Assert.That(record.NoSourceReason).IsEqualTo("not on Marketplace");
+    }
+
+    [Test]
+    public async Task CheckAsync_ListedPluginWithNoCompatibleVersion_StaysUnchecked()
+    {
+        // Breaks if a plugin the Marketplace lists is labelled as missing from it.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/api/search/compatibleUpdates", "[]")
+            .WithJson("/api/plugins", """{ "id": 42 }""");
+        var record = OwnedPluginRecord(handler, out var scanner);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(record.NoSourceReason).IsNull();
+    }
+
+    private static AppRecord OwnedPluginRecord(StubHttpMessageHandler handler, out JetBrainsPluginScanner scanner)
+    {
+        scanner = new JetBrainsPluginScanner(new StubHttpClientFactory(handler), NullLogger<JetBrainsPluginScanner>.Instance)
+        {
+            Builds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Rider2026.3"] = "RD-263.100" },
+        };
+        var record = PluginRecord(scanner, name: "tbe-intellij-plugin", xmlId: "tbe-intellij-plugin", installed: "2026.1.6.149-ij263");
+        record.App.OwnerId = "Rider2026.3";
+        return record;
+    }
+
     private static JetBrainsPluginScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new StubHttpClientFactory(handler), NullLogger<JetBrainsPluginScanner>.Instance);
 

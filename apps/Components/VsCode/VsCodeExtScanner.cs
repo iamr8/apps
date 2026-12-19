@@ -118,10 +118,16 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
                 return;
             }
 
+            var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var ext in extensions)
             {
                 var publisherName = ext.Publisher?.PublisherName;
                 var extensionName = ext.ExtensionName;
+                if (!string.IsNullOrWhiteSpace(publisherName) && !string.IsNullOrWhiteSpace(extensionName))
+                {
+                    listed.Add($"{publisherName}.{extensionName}");
+                }
+
                 var version = GetLatestStableVersion(ext.Versions);
 
                 if (string.IsNullOrWhiteSpace(publisherName) || string.IsNullOrWhiteSpace(extensionName) || string.IsNullOrWhiteSpace(version))
@@ -133,6 +139,15 @@ public sealed class VsCodeExtScanner(IProcessRunner runner, IHttpClientFactory h
                 var record = records.First(r => string.Equals(r.App.PackageId, compositeId, StringComparison.OrdinalIgnoreCase) ||
                                                 string.Equals(r.App.Name, compositeId, StringComparison.OrdinalIgnoreCase));
                 record.App.LatestVersion = version;
+                await writer.WriteAsync((record, false)!, cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var record in records.Where(r => !listed.Contains(r.App.PackageId ?? r.App.Name)))
+            {
+                // Not on the Marketplace (installed from a VSIX file, or unpublished): there is nothing to compare
+                // against. The label is not cached, because a cache hit would show the extension as up to date.
+                record.NoSourceReason = "not on Marketplace";
+                record.SkipCache = true;
                 await writer.WriteAsync((record, false)!, cancellationToken).ConfigureAwait(false);
             }
         }
