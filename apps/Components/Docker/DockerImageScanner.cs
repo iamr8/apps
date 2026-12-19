@@ -1,7 +1,10 @@
+using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 
 using Microsoft.Extensions.Logging;
@@ -10,13 +13,21 @@ namespace apps.Components.Docker;
 
 /// <summary>
 /// Discovers local Docker images via <c>docker images</c> and checks each image's tag
-/// against Docker Hub to detect content changes behind a stable tag.
+/// against its registry (Docker Hub, or the host in the image name) to detect content changes behind a stable tag.
 /// One <see cref="AppKind.DevTool"/> entry is emitted per unique repository:tag pair.
-/// Images with no registry digest (locally built) or from private registries are skipped.
+/// Images with no registry digest (locally built) are skipped; images on registries that need a login stay unchecked.
 /// </summary>
-public sealed class DockerImageScanner(IProcessRunner runner, IHttpClientFactory httpClientFactory, ILogger<DockerImageScanner> logger)
+public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClientFactory httpClientFactory, ILogger<DockerImageScanner> logger)
     : IScanner
 {
+    private static readonly string[] ManifestMediaTypes =
+    [
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ];
+
     private static readonly string PreferredArch =
         RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
 
@@ -124,7 +135,12 @@ public sealed class DockerImageScanner(IProcessRunner runner, IHttpClientFactory
 
         if (!TryParseImageRef(imageRef, out var ns, out var repo, out var tag))
         {
-            // Private-registry reference — we only query Docker Hub, so its status is unknown.
+            if (TryParseRegistryRef(imageRef, out var host, out var path, out var registryTag))
+            {
+                await CheckRegistryImageAsync(record, host, path, registryTag, writer, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             record.CheckFailed = true;
             await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
             return;
@@ -139,9 +155,9 @@ public sealed class DockerImageScanner(IProcessRunner runner, IHttpClientFactory
 
             if (response.StatusCode is System.Net.HttpStatusCode.NotFound)
             {
-                // Tag/repo not on Docker Hub (e.g. a locally-built image) — unresolvable, not a failure.
-                logger.LogDebug("Docker Hub has no tag {Image}; treating as unresolvable", imageRef);
-                record.CheckFailed = true;
+                // Tag/repo not on Docker Hub (e.g. a locally-built image): there is nothing to compare against.
+                logger.LogDebug("Docker Hub has no tag {Image}", imageRef);
+                record.NoSourceReason = "not on Docker Hub";
                 await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -176,14 +192,7 @@ public sealed class DockerImageScanner(IProcessRunner runner, IHttpClientFactory
                 return;
             }
 
-            var localDigest = record.App.Digest;
-            if (!string.IsNullOrWhiteSpace(localDigest)
-                && localDigest.StartsWith("sha256:", StringComparison.Ordinal)
-                && !string.Equals(localDigest, remoteDigest, StringComparison.Ordinal))
-            {
-                record.App.LatestVersion = remoteDigest;
-            }
-
+            ApplyRemoteDigest(record, remoteDigest);
             await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -193,6 +202,102 @@ public sealed class DockerImageScanner(IProcessRunner runner, IHttpClientFactory
             await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Reads the tag's manifest digest from a registry through the standard registry API. A registry that
+    /// asks for a Bearer token gets one anonymous token request; no stored login is ever used, so an image
+    /// that needs one stays unchecked.
+    /// </summary>
+    private async Task CheckRegistryImageAsync(
+        AppRecord record,
+        string host,
+        string path,
+        string tag,
+        ChannelWriter<(AppRecord Record, bool Error)> writer,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = httpClientFactory.CreateClient("oci-registry");
+            var manifestUri = new Uri($"https://{host}/v2/{path}/manifests/{tag}");
+
+            var response = await HeadManifestAsync(client, manifestUri, token: null, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode is HttpStatusCode.Unauthorized
+                && BuildTokenUri(response.Headers.WwwAuthenticate.FirstOrDefault(h => h.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase))?.Parameter, path) is { } tokenUri
+                && await FetchAnonymousTokenAsync(client, tokenUri, cancellationToken).ConfigureAwait(false) is { } token)
+            {
+                response.Dispose();
+                response = await HeadManifestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false);
+            }
+
+            using (response)
+            {
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+                {
+                    logger.LogDebug("Registry {Host} answered {Status} for {Image}; treating as unresolvable", host, (int)response.StatusCode, record.App.UpdateInfo);
+                    record.CheckFailed = true;
+                    await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                response.EnsureSuccessStatusCode();
+                if (response.Headers.TryGetValues("Docker-Content-Digest", out var digests) && digests.FirstOrDefault() is { Length: > 0 } remoteDigest)
+                {
+                    ApplyRemoteDigest(record, remoteDigest);
+                }
+            }
+
+            await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Failed to fetch digest update for {Image}", record.App.UpdateInfo);
+            record.CheckFailed = true;
+            await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<HttpResponseMessage> HeadManifestAsync(HttpClient client, Uri manifestUri, string? token, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Head, manifestUri);
+        foreach (var mediaType in ManifestMediaTypes)
+        {
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(mediaType));
+        }
+
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        return await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> FetchAnonymousTokenAsync(HttpClient client, Uri tokenUri, CancellationToken cancellationToken)
+    {
+        using var response = await client.GetAsync(tokenUri, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var body = await response.Content.ReadFromJsonAsync(DockerJsonContext.Default.RegistryToken, cancellationToken).ConfigureAwait(false);
+        return body?.Token ?? body?.AccessToken;
+    }
+
+    private static void ApplyRemoteDigest(AppRecord record, string remoteDigest)
+    {
+        var localDigest = record.App.Digest;
+        if (!string.IsNullOrWhiteSpace(localDigest)
+            && localDigest.StartsWith("sha256:", StringComparison.Ordinal)
+            && !string.Equals(localDigest, remoteDigest, StringComparison.Ordinal))
+        {
+            record.App.LatestVersion = remoteDigest;
+        }
+    }
+
+    [GeneratedRegex(@"(\w+)=""([^""]*)""", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
+    private static partial Regex ChallengeParameterRegex();
 
     private DiscoveredApp? ParseLine(string line, HashSet<string> seen, HashSet<string> localImageIds)
     {
@@ -253,6 +358,61 @@ public sealed class DockerImageScanner(IProcessRunner runner, IHttpClientFactory
     /// Returns <see langword="true"/> when a repository name is qualified by a registry host
     /// (its first path segment contains a '.' or ':' — e.g. <c>mcr.microsoft.com/...</c>).
     /// </summary>
+    /// <summary>
+    /// Builds the anonymous token request from a <c>Bearer</c> challenge's parameters, asking for pull
+    /// access to <paramref name="repoPath"/> when the challenge names no scope.
+    /// Returns <see langword="null"/> unless the realm is an absolute HTTPS URL.
+    /// </summary>
+    internal static Uri? BuildTokenUri(string? challenge, string repoPath)
+    {
+        if (string.IsNullOrEmpty(challenge))
+        {
+            return null;
+        }
+
+        var parameters = ChallengeParameterRegex().Matches(challenge)
+            .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value, StringComparer.OrdinalIgnoreCase);
+        if (!parameters.TryGetValue("realm", out var realm)
+            || !Uri.TryCreate(realm, UriKind.Absolute, out var realmUri)
+            || realmUri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null;
+        }
+
+        var query = new List<string>(2);
+        if (parameters.TryGetValue("service", out var service))
+        {
+            query.Add($"service={Uri.EscapeDataString(service)}");
+        }
+
+        var scope = parameters.GetValueOrDefault("scope") ?? $"repository:{repoPath}:pull";
+        query.Add($"scope={Uri.EscapeDataString(scope)}");
+
+        return new UriBuilder(realmUri) { Query = string.Join('&', query) }.Uri;
+    }
+
+    /// <summary>
+    /// Splits a registry-qualified image reference (<c>host/path[:tag]</c>) into its host, repository
+    /// path, and tag. Returns <see langword="false"/> when the first segment is not a registry host.
+    /// </summary>
+    internal static bool TryParseRegistryRef(string imageRef, out string host, out string path, out string tag)
+    {
+        host = path = tag = string.Empty;
+
+        var slashIdx = imageRef.IndexOf('/');
+        if (slashIdx < 0 || !HasRegistryHost(imageRef))
+        {
+            return false;
+        }
+
+        host = imageRef[..slashIdx];
+        var rest = imageRef[(slashIdx + 1)..];
+        var colonIdx = rest.LastIndexOf(':');
+        path = colonIdx > 0 ? rest[..colonIdx] : rest;
+        tag = colonIdx > 0 ? rest[(colonIdx + 1)..] : "latest";
+        return path.Length > 0 && tag.Length > 0;
+    }
+
     internal static bool HasRegistryHost(string repo)
     {
         var slashIdx = repo.IndexOf('/');
@@ -322,5 +482,16 @@ internal sealed class DockerImageInfo
     public string? Digest { get; init; }
 }
 
+/// <summary>An anonymous registry token. Registries name the field <c>token</c> or <c>access_token</c>.</summary>
+internal sealed class RegistryToken
+{
+    [JsonPropertyName("token")]
+    public string? Token { get; init; }
+
+    [JsonPropertyName("access_token")]
+    public string? AccessToken { get; init; }
+}
+
 [JsonSerializable(typeof(DockerTagInfo))]
+[JsonSerializable(typeof(RegistryToken))]
 internal sealed partial class DockerJsonContext : JsonSerializerContext;

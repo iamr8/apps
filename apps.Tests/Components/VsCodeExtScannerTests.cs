@@ -238,17 +238,41 @@ public sealed class VsCodeExtScannerTests
     }
 
     [Test]
-    public async Task CheckAsync_ResponseWithNoExtensions_EmitsNothing()
+    public async Task CheckAsync_ExtensionMissingFromAnswer_LabelsItNotOnMarketplace()
     {
+        // Breaks if an extension the Marketplace does not return (installed from a VSIX file, or unpublished)
+        // gets no result, or if its label is cached away: a cache hit would show it as up to date.
         const string response = """{ "results": [ { "extensions": [] } ] }""";
+        var handler = new StubHttpMessageHandler().WithJson(GalleryPath, response);
+        var scanner = CreateScanner(handler);
+        var record = ExtensionRecord(scanner, "local.csharp-extended-tooltips", installed: "0.1.0");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results.Count).IsEqualTo(1);
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.SkipCache).IsTrue();
+        await Assert.That(record.NoSourceReason).IsEqualTo("not on Marketplace");
+        await Assert.That(handler.Requests.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task CheckAsync_ListedExtensionWithoutVersion_IsNotLabelled()
+    {
+        // Breaks if an extension the Marketplace does return is labelled as missing from it.
+        const string response = """
+                                { "results": [ { "extensions": [
+                                    { "extensionName": "python", "publisher": { "publisherName": "ms-python" }, "versions": [] }
+                                ] } ] }
+                                """;
         var handler = new StubHttpMessageHandler().WithJson(GalleryPath, response);
         var scanner = CreateScanner(handler);
         var record = ExtensionRecord(scanner, "ms-python.python", installed: "2024.1.0");
 
-        var results = await Check(scanner, record);
+        await Check(scanner, record);
 
-        await Assert.That(results).IsEmpty();
-        await Assert.That(handler.Requests.Count).IsEqualTo(1);
+        await Assert.That(record.NoSourceReason).IsNull();
     }
 
     [Test]
