@@ -1027,10 +1027,11 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     /// </summary>
     internal static string BuildVersionCell(AppRecord record, int versionW, bool outdated)
     {
-        // What updates the app, or a cached result's age, follows the version only when the version still fits
-        // in full: the versions matter more than the note.
-        var age = FormatManagedBy(record) ?? FormatCacheAge(record, DateTimeOffset.UtcNow);
-        if (age is not null && VersionFits(record, versionW - age.Length - 1, outdated))
+        // Why the app has no update source wins over a full version, because without it the row looks up to date.
+        // A cached result's age follows the version only when the version still fits in full.
+        var reason = FormatManagedBy(record) ?? record.NoSourceReason;
+        var age = reason ?? FormatCacheAge(record, DateTimeOffset.UtcNow);
+        if (age is not null && (reason is not null ? versionW - age.Length - 1 >= 12 : VersionFits(record, versionW - age.Length - 1, outdated)))
         {
             var styledAge = record.IsStale ? AnsiStyle.Yellow(age) : AnsiStyle.Dim(age);
             return BuildVersionText(record, versionW - age.Length - 1, outdated) + " " + styledAge;

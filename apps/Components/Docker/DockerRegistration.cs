@@ -9,6 +9,7 @@ public static class DockerRegistration
     public static IServiceCollection AddDocker(this IServiceCollection services)
     {
         services.AddCheckerClient("dockerhub", "https://hub.docker.com", 6);
+        services.AddCheckerClient("oci-registry", baseUrl: null, 6);
 
         services.AddSingleton<IScanner, DockerImageScanner>();
         return services;

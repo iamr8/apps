@@ -128,8 +128,9 @@ public sealed class DockerImageScannerTests
     }
 
     [Test]
-    public async Task CheckAsync_WhenRegistryReturns404_MarksUncheckedWithoutError()
+    public async Task CheckAsync_TagNotOnDockerHub_LabelsItInsteadOfMarkingUnchecked()
     {
+        // Breaks if a tag Docker Hub does not have (a local build) still counts as unchecked or loses its label.
         var handler = new StubHttpMessageHandler()
             .WithStatus("/v2/repositories/library/ghost/tags/latest", HttpStatusCode.NotFound);
         var scanner = CreateScanner(handler);
@@ -137,14 +138,14 @@ public sealed class DockerImageScannerTests
 
         var results = await Check(scanner, record);
 
-        // A repo/tag absent from Docker Hub (e.g. a locally-built image) is unresolvable, not a failure.
         await Assert.That(results[0].Error).IsFalse();
-        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.NoSourceReason).IsEqualTo("not on Docker Hub");
         await Assert.That(record.App.LatestVersion).IsNull();
     }
 
     [Test]
-    public async Task CheckAsync_PrivateRegistryImage_PassesThroughWithoutHttpCall()
+    public async Task CheckAsync_RegistryHasNoSuchImage_MarksUncheckedWithoutError()
     {
         var handler = new StubHttpMessageHandler();
         var scanner = CreateScanner(handler);
@@ -155,7 +156,7 @@ public sealed class DockerImageScannerTests
         await Assert.That(results.Count).IsEqualTo(1);
         await Assert.That(results[0].Error).IsFalse();
         await Assert.That(record.CheckFailed).IsTrue();
-        await Assert.That(handler.Requests).IsEmpty();
+        await Assert.That(handler.Requests[0].AbsoluteUri).IsEqualTo("https://ghcr.io/v2/owner/app/manifests/1.0");
         await Assert.That(record.App.LatestVersion).IsNull();
     }
 
@@ -188,6 +189,94 @@ public sealed class DockerImageScannerTests
         var results = await Check(scanner);
 
         await Assert.That(results).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("realm=\"https://ghcr.io/token\",service=\"ghcr.io\",scope=\"repository:pgedge/postgres-mcp:pull\"", "https://ghcr.io/token?service=ghcr.io&scope=repository%3Apgedge%2Fpostgres-mcp%3Apull")]
+    [Arguments("realm=\"https://quay.io/v2/auth\",service=\"quay.io\"", "https://quay.io/v2/auth?service=quay.io&scope=repository%3Aowner%2Fapp%3Apull")]
+    public async Task BuildTokenUri_HttpsRealm_AsksForPullScope(string challenge, string expected)
+    {
+        var uri = DockerImageScanner.BuildTokenUri(challenge, "owner/app");
+
+        await Assert.That(uri?.AbsoluteUri).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("realm=\"http://registry.example.com/token\",service=\"registry.example.com\"")]
+    [Arguments("service=\"registry.example.com\"")]
+    [Arguments("realm=\"not a url\"")]
+    public async Task BuildTokenUri_RealmNotHttps_ReturnsNull(string challenge)
+    {
+        // Breaks if a token is asked for over plain HTTP or from a realm that is not a URL.
+        await Assert.That(DockerImageScanner.BuildTokenUri(challenge, "owner/app")).IsNull();
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryHostImage_ComparesManifestDigest()
+    {
+        // Breaks if an image on another registry is still marked unchecked instead of asking that registry.
+        var handler = new StubHttpMessageHandler()
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0", _ => Manifest(RemoteDigest));
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: "mcr.microsoft.com/dotnet/aspnet:8.0", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(RemoteDigest);
+        await Assert.That(handler.Requests[0].AbsoluteUri).IsEqualTo("https://mcr.microsoft.com/v2/dotnet/aspnet/manifests/8.0");
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryAsksForToken_RetriesWithAnonymousToken()
+    {
+        // Breaks if the Bearer challenge is ignored: GitHub's registry answers 401 until a token is sent.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/token", """{ "token": "anon-token" }""")
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/latest", request =>
+                request.Headers.Authorization?.ToString() == "Bearer anon-token" ? Manifest(LocalDigest) : Challenge("https://ghcr.io/token"));
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: "ghcr.io/pgedge/postgres-mcp:latest", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsNull();
+        await Assert.That(handler.Requests.Select(u => u.AbsoluteUri)).Contains("https://ghcr.io/token?service=ghcr.io&scope=repository%3Apgedge%2Fpostgres-mcp%3Apull");
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryNeedsLogin_MarksUncheckedWithoutError()
+    {
+        // Breaks if a private image (401 even with an anonymous token) is reported as an error or as current.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/token", """{ "token": "anon-token" }""")
+            .WithResponder("/v2/team/app/manifests/1.0", _ => Challenge("https://registry.example.com/token"));
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: "registry.example.com/team/app:1.0", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(handler.Requests.Count).IsEqualTo(3);
+    }
+
+    private static HttpResponseMessage Manifest(string digest)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.OK);
+        response.Headers.Add("Docker-Content-Digest", digest);
+        return response;
+    }
+
+    private static HttpResponseMessage Challenge(string realm)
+    {
+        var host = new Uri(realm).Host;
+        var response = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        response.Headers.WwwAuthenticate.ParseAdd($"Bearer realm=\"{realm}\",service=\"{host}\"");
+        return response;
     }
 
     private static DockerImageScanner CreateScanner(StubHttpMessageHandler handler) =>

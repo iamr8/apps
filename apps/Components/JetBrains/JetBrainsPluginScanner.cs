@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -21,6 +22,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
 {
     private string[] _executablePaths = [];
     private Dictionary<string, string>? _builds;
+    private Dictionary<string, string> _bundledPluginDirs = new(StringComparer.OrdinalIgnoreCase);
 
     public string Name => "JetBrains";
 
@@ -69,6 +71,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
             {
                 _builds = JetBrainsBuildResolver.ResolveBuilds();
                 _executablePaths = KeepInstalledProductDirs(_executablePaths, _builds);
+                _bundledPluginDirs = JetBrainsBuildResolver.ResolveBundledPluginDirs();
             }
 
             return _executablePaths.Length > 0;
@@ -109,6 +112,8 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 continue;
             }
 
+            var bundledRoot = _bundledPluginDirs.GetValueOrDefault(Path.GetFileName(productDir));
+
             foreach (var pluginDir in pluginDirs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -116,7 +121,8 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 DiscoveredApp? app = null;
                 try
                 {
-                    app = await TryReadPluginAsync(pluginDir, cancellationToken);
+                    var bundledPluginDir = bundledRoot is null ? null : Path.Join(bundledRoot, Path.GetFileName(pluginDir));
+                    app = await ReadLoadedPluginAsync(pluginDir, bundledPluginDir, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -201,9 +207,36 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
     }
 
     /// <summary>
+    /// Reads the copy of a plugin that the IDE loads.
+    /// </summary>
+    /// <param name="pluginDir">The plugin directory in the IDE config directory.</param>
+    /// <param name="bundledPluginDir">The directory of the same plugin inside the IDE install, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>The plugin metadata, or <see langword="null"/> when the directory holds no plugin descriptor.</returns>
+    /// <remarks>
+    /// An IDE upgrade bundles newer copies of plugins that were updated in the config directory before.
+    /// The IDE loads the newer copy and ignores the other one.
+    /// </remarks>
+    internal async Task<DiscoveredApp?> ReadLoadedPluginAsync(string pluginDir, string? bundledPluginDir, CancellationToken cancellationToken = default)
+    {
+        var app = await TryReadPluginAsync(pluginDir, cancellationToken).ConfigureAwait(false);
+        if (app is null || bundledPluginDir is null)
+        {
+            return app;
+        }
+
+        var bundled = await TryReadPluginAsync(bundledPluginDir, cancellationToken).ConfigureAwait(false);
+        return bundled is not null
+            && string.Equals(bundled.UpdateInfo, app.UpdateInfo, StringComparison.OrdinalIgnoreCase)
+            && VersionComparer.IsNewer(app.InstalledVersion, bundled.InstalledVersion)
+                ? bundled
+                : app;
+    }
+
+    /// <summary>
     /// Queries the marketplace <c>compatibleUpdates</c> endpoint once for a whole IDE build,
     /// setting each plugin's latest version to the newest one compatible with that build.
-    /// Plugins with no compatible newer version are left untouched (reported as up to date).
+    /// A plugin missing from the answer is labelled when the Marketplace does not list it, and unchecked otherwise.
     /// </summary>
     private async IAsyncEnumerable<(AppRecord App, bool Error)> CheckCompatibleAsync(
         string build,
@@ -267,10 +300,16 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
             {
                 record.App.LatestVersion = version;
             }
+            else if (record.App.UpdateInfo is { } missingId && await IsUnlistedAsync(missingId, cancellationToken).ConfigureAwait(false))
+            {
+                // Not on the Marketplace (an internal plugin): there is nothing to compare against. The label is
+                // not cached, because a cache hit would show the plugin as up to date without it.
+                record.NoSourceReason = "not on Marketplace";
+                record.SkipCache = true;
+            }
             else
             {
-                // No build-compatible version listed on the marketplace (unlisted/internal plugin) —
-                // we can't confirm its update status, so mark it unchecked rather than implying it's current.
+                // Listed, but with no version compatible with this build: its status is unknown.
                 record.CheckFailed = true;
             }
 
@@ -357,6 +396,27 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
 
         var id = searchResult?.Id;
         return id.HasValue ? id.Value.ToString() : null;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> only when the plugin repository answers 404 for the plugin's XML ID.
+    /// Any other answer, or a failed request, leaves the plugin's status unknown.
+    /// </summary>
+    private async Task<bool> IsUnlistedAsync(string xmlId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = httpClientFactory.CreateClient("jetbrains");
+            using var response = await client
+                .GetAsync($"/api/plugins?xmlId={Uri.EscapeDataString(xmlId)}&family=intellij&size=1", cancellationToken)
+                .ConfigureAwait(false);
+            return response.StatusCode is HttpStatusCode.NotFound;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug("JetBrains plugin lookup failed for {Id}: {Message}", xmlId, ex.Message);
+            return false;
+        }
     }
 
     private static bool IsNumeric(string value)

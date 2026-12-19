@@ -118,6 +118,24 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    public async Task BuildVersionCell_NoSourceReasonWinsOverAFullVersion()
+    {
+        // Breaks if the label is dropped to fit a long version: the row would then look up to date.
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "tbe-intellij-plugin", new AppIdentifier("S", "S"), AppKind.Extension)
+        {
+            Attribute = AppAttribute.JetBrainsPlugin,
+            InstalledVersion = "2026.1.6.149-ij263",
+        })
+        {
+            NoSourceReason = "not on Marketplace",
+        };
+
+        var cell = LiveProgressRenderer.BuildVersionCell(record, 36, outdated: false);
+
+        await Assert.That(System.Text.RegularExpressions.Regex.Replace(cell, @"\e\[[0-9;]*m", "")).EndsWith(" not on Marketplace");
+    }
+
+    [Test]
     public async Task Checklist_ScanFailureRemainsFailedAfterCheckStage()
     {
         var scanner = new FakeScanner { Name = "Broken" };
