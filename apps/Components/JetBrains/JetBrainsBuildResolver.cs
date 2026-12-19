@@ -46,6 +46,42 @@ internal static class JetBrainsBuildResolver
         return map;
     }
 
+    /// <summary>
+    /// Builds a map from IDE data-directory name to the directory of the plugins bundled with that IDE.
+    /// Only macOS app bundles are resolved.
+    /// </summary>
+    public static Dictionary<string, string> ResolveBundledPluginDirs()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!OperatingSystem.IsMacOS())
+        {
+            return map;
+        }
+
+        foreach (var file in EnumerateProductInfoFiles())
+        {
+            JetBrainsProductInfo? info;
+            try
+            {
+                using var stream = File.OpenRead(file);
+                info = JsonSerializer.Deserialize(stream, JetBrainsJsonContext.Default.JetBrainsProductInfo);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+            {
+                continue;
+            }
+
+            // product-info.json is in Contents/Resources; the bundled plugins are in Contents/plugins.
+            if (info?.DataDirectoryName is { Length: > 0 } dataDir
+                && Path.GetDirectoryName(Path.GetDirectoryName(file)) is { } contents)
+            {
+                map[dataDir] = Path.Join(contents, "plugins");
+            }
+        }
+
+        return map;
+    }
+
     private static IEnumerable<string> EnumerateProductInfoFiles()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
