@@ -22,6 +22,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
 {
     private string[] _executablePaths = [];
     private Dictionary<string, string>? _builds;
+    private Dictionary<string, string> _bundledPluginDirs = new(StringComparer.OrdinalIgnoreCase);
 
     public string Name => "JetBrains";
 
@@ -70,6 +71,7 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
             {
                 _builds = JetBrainsBuildResolver.ResolveBuilds();
                 _executablePaths = KeepInstalledProductDirs(_executablePaths, _builds);
+                _bundledPluginDirs = JetBrainsBuildResolver.ResolveBundledPluginDirs();
             }
 
             return _executablePaths.Length > 0;
@@ -110,6 +112,8 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 continue;
             }
 
+            var bundledRoot = _bundledPluginDirs.GetValueOrDefault(Path.GetFileName(productDir));
+
             foreach (var pluginDir in pluginDirs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -117,7 +121,8 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 DiscoveredApp? app = null;
                 try
                 {
-                    app = await TryReadPluginAsync(pluginDir, cancellationToken);
+                    var bundledPluginDir = bundledRoot is null ? null : Path.Join(bundledRoot, Path.GetFileName(pluginDir));
+                    app = await ReadLoadedPluginAsync(pluginDir, bundledPluginDir, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -199,6 +204,33 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
                 yield return item;
             }
         }
+    }
+
+    /// <summary>
+    /// Reads the copy of a plugin that the IDE loads.
+    /// </summary>
+    /// <param name="pluginDir">The plugin directory in the IDE config directory.</param>
+    /// <param name="bundledPluginDir">The directory of the same plugin inside the IDE install, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">A token to cancel the read.</param>
+    /// <returns>The plugin metadata, or <see langword="null"/> when the directory holds no plugin descriptor.</returns>
+    /// <remarks>
+    /// An IDE upgrade bundles newer copies of plugins that were updated in the config directory before.
+    /// The IDE loads the newer copy and ignores the other one.
+    /// </remarks>
+    internal async Task<DiscoveredApp?> ReadLoadedPluginAsync(string pluginDir, string? bundledPluginDir, CancellationToken cancellationToken = default)
+    {
+        var app = await TryReadPluginAsync(pluginDir, cancellationToken).ConfigureAwait(false);
+        if (app is null || bundledPluginDir is null)
+        {
+            return app;
+        }
+
+        var bundled = await TryReadPluginAsync(bundledPluginDir, cancellationToken).ConfigureAwait(false);
+        return bundled is not null
+            && string.Equals(bundled.UpdateInfo, app.UpdateInfo, StringComparison.OrdinalIgnoreCase)
+            && VersionComparer.IsNewer(app.InstalledVersion, bundled.InstalledVersion)
+                ? bundled
+                : app;
     }
 
     /// <summary>

@@ -366,6 +366,67 @@ public sealed class JetBrainsPluginScannerTests
         await Assert.That(keys.GetCacheKey(orphan)).IsEqualTo("|org.example");
     }
 
+    // Breaks if the scanner reports a user-dir copy that the IDE ignores because its own bundled copy is newer.
+    [Test]
+    public async Task ReadLoadedPluginAsync_BundledCopyIsNewer_ReportsBundledVersion()
+    {
+        var root = Directory.CreateTempSubdirectory("apps-jb-").FullName;
+        try
+        {
+            var userDir = await WritePluginXml(Path.Join(root, "user", "clouds-docker-impl"), "Docker", "263.8311.42");
+            var bundledDir = await WritePluginXml(Path.Join(root, "bundled", "clouds-docker-impl"), "Docker", "263.9005.99");
+
+            var app = await CreateScanner(new StubHttpMessageHandler()).ReadLoadedPluginAsync(userDir, bundledDir);
+
+            await Assert.That(app!.InstalledVersion).IsEqualTo("263.9005.99");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Breaks if the bundled copy always wins: a plugin updated from the marketplace overrides the bundled one.
+    [Test]
+    public async Task ReadLoadedPluginAsync_UserCopyIsNewer_ReportsUserVersion()
+    {
+        var root = Directory.CreateTempSubdirectory("apps-jb-").FullName;
+        try
+        {
+            var userDir = await WritePluginXml(Path.Join(root, "user", "aspire-plugin"), "me.rafaelldi.aspire", "2.10.4");
+            var bundledDir = await WritePluginXml(Path.Join(root, "bundled", "aspire-plugin"), "me.rafaelldi.aspire", "2.9.7");
+
+            var app = await CreateScanner(new StubHttpMessageHandler()).ReadLoadedPluginAsync(userDir, bundledDir);
+
+            await Assert.That(app!.InstalledVersion).IsEqualTo("2.10.4");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Breaks if a bundled plugin that only shares the folder name replaces the installed plugin.
+    [Test]
+    public async Task ReadLoadedPluginAsync_BundledCopyHasOtherId_ReportsUserPlugin()
+    {
+        var root = Directory.CreateTempSubdirectory("apps-jb-").FullName;
+        try
+        {
+            var userDir = await WritePluginXml(Path.Join(root, "user", "markdown"), "com.example.markdown", "1.0.0");
+            var bundledDir = await WritePluginXml(Path.Join(root, "bundled", "markdown"), "org.intellij.plugins.markdown", "263.9005.99");
+
+            var app = await CreateScanner(new StubHttpMessageHandler()).ReadLoadedPluginAsync(userDir, bundledDir);
+
+            await Assert.That(app!.UpdateInfo).IsEqualTo("com.example.markdown");
+            await Assert.That(app.InstalledVersion).IsEqualTo("1.0.0");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Test]
     public async Task CheckAsync_PluginNotOnMarketplace_LabelsItAndSkipsCache()
     {
@@ -398,6 +459,15 @@ public sealed class JetBrainsPluginScannerTests
         await Assert.That(results[0].Error).IsFalse();
         await Assert.That(record.CheckFailed).IsTrue();
         await Assert.That(record.NoSourceReason).IsNull();
+    }
+
+    private static async Task<string> WritePluginXml(string pluginDir, string id, string version)
+    {
+        Directory.CreateDirectory(Path.Join(pluginDir, "META-INF"));
+        await File.WriteAllTextAsync(
+            Path.Join(pluginDir, "META-INF", "plugin.xml"),
+            $"<idea-plugin><id>{id}</id><version>{version}</version></idea-plugin>");
+        return pluginDir;
     }
 
     private static AppRecord OwnedPluginRecord(StubHttpMessageHandler handler, out JetBrainsPluginScanner scanner)
