@@ -225,7 +225,11 @@ public sealed class JetBrainsPluginScanner(IHttpClientFactory httpClientFactory,
         }
 
         var bundled = await TryReadPluginAsync(bundledPluginDir, cancellationToken).ConfigureAwait(false);
-        return VersionComparer.IsNewer(app.InstalledVersion, bundled?.InstalledVersion) ? bundled : app;
+        return bundled is not null
+            && string.Equals(bundled.UpdateInfo, app.UpdateInfo, StringComparison.OrdinalIgnoreCase)
+            && VersionComparer.IsNewer(app.InstalledVersion, bundled.InstalledVersion)
+                ? bundled
+                : app;
     }
 
     /// <summary>

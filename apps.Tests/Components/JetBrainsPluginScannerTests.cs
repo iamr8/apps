@@ -406,6 +406,27 @@ public sealed class JetBrainsPluginScannerTests
         }
     }
 
+    // Breaks if a bundled plugin that only shares the folder name replaces the installed plugin.
+    [Test]
+    public async Task ReadLoadedPluginAsync_BundledCopyHasOtherId_ReportsUserPlugin()
+    {
+        var root = Directory.CreateTempSubdirectory("apps-jb-").FullName;
+        try
+        {
+            var userDir = await WritePluginXml(Path.Join(root, "user", "markdown"), "com.example.markdown", "1.0.0");
+            var bundledDir = await WritePluginXml(Path.Join(root, "bundled", "markdown"), "org.intellij.plugins.markdown", "263.9005.99");
+
+            var app = await CreateScanner(new StubHttpMessageHandler()).ReadLoadedPluginAsync(userDir, bundledDir);
+
+            await Assert.That(app!.UpdateInfo).IsEqualTo("com.example.markdown");
+            await Assert.That(app.InstalledVersion).IsEqualTo("1.0.0");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static async Task<string> WritePluginXml(string pluginDir, string id, string version)
     {
         Directory.CreateDirectory(Path.Join(pluginDir, "META-INF"));
