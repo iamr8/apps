@@ -9,67 +9,12 @@ namespace apps.Tests.Components;
 
 /// <summary>
 /// Covers <see cref="MacApplicationsScanner"/>: the pure parsing/normalization seams
-/// (<c>softwareupdate</c> output, App Store page version extraction, Homebrew token derivation,
+/// (App Store page version extraction, Homebrew token derivation,
 /// plist-string normalization, <c>brew info</c> JSON parsing) and the <c>CheckAsync</c>
 /// update-check flow against stubbed iTunes, Sparkle, and Homebrew endpoints.
 /// </summary>
 public sealed class MacApplicationsScannerTests
 {
-    [Test]
-    public async Task ParseSoftwareUpdates_ReadsLabelAndVersion()
-    {
-        const string output = """
-                              Software Update Tool
-
-                              Finding available software
-                              * Label: macOS Sequoia 15.5-24F74
-                                  Title: macOS Sequoia 15.5, Version: 15.5, Size: 3000000KiB, Recommended: YES, Action: restart,
-                              * Label: Safari18.5MontereyAuto-18.5
-                                  Title: Safari, Version: 18.5, Size: 100000KiB, Recommended: YES,
-                              """;
-        var entries = MacApplicationsScanner.ParseSoftwareUpdates(output);
-
-        await Assert.That(entries.Count).IsEqualTo(2);
-        await Assert.That(entries[0]).IsEqualTo(("macOS Sequoia 15.5-24F74", (string?)"15.5"));
-        await Assert.That(entries[1]).IsEqualTo(("Safari18.5MontereyAuto-18.5", (string?)"18.5"));
-    }
-
-    [Test]
-    public async Task ParseSoftwareUpdates_LabelWithoutVersionLine_YieldsNullVersion()
-    {
-        const string output = """
-                              * Label: SomeUpdate-1.0
-                                  Title: Some Update, Recommended: YES,
-                              """;
-        var entries = MacApplicationsScanner.ParseSoftwareUpdates(output);
-
-        await Assert.That(entries.Count).IsEqualTo(1);
-        await Assert.That(entries[0].Label).IsEqualTo("SomeUpdate-1.0");
-        await Assert.That(entries[0].Version).IsNull();
-    }
-
-    [Test]
-    public async Task ParseSoftwareUpdates_NoUpdates_ReturnsEmpty()
-    {
-        const string output = """
-                              Software Update Tool
-
-                              No new software available.
-                              """;
-        var entries = MacApplicationsScanner.ParseSoftwareUpdates(output);
-        await Assert.That(entries).IsEmpty();
-    }
-
-    [Test]
-    [Arguments("Version: 15.5, Size: 100KiB", "15.5")]
-    [Arguments("Version: 18.5", "18.5")]
-    [Arguments("    Title: X, Version: 2.0, Action: restart", "2.0")]
-    [Arguments("no marker here", null)]
-    public async Task ExtractVersionFromSoftwareUpdateLine_ReadsUpToComma(string line, string? expected)
-    {
-        await Assert.That(MacApplicationsScanner.ExtractVersionFromSoftwareUpdateLine(line)).IsEqualTo(expected);
-    }
-
     [Test]
     [Arguments("Visual Studio Code", "visual-studio-code")]
     [Arguments("1Password", "1password")]
@@ -232,31 +177,6 @@ public sealed class MacApplicationsScannerTests
         await Assert.That(info.Casks.Length).IsEqualTo(1);
         await Assert.That(info.Casks[0].Token).IsEqualTo("chatgpt");
         await Assert.That(info.Casks[0].LatestVersion).IsEqualTo("1.2.0");
-    }
-
-    [Test]
-    public async Task ScanAsync_StartsSoftwareUpdateWithoutWaitingForHomebrew()
-    {
-        // Breaks if softwareupdate runs only after the Homebrew scan: brew info then times out
-        // waiting for softwareupdate to start.
-        var runner = new SoftwareUpdateOrderRunner();
-        var scanner = new MacApplicationsScanner(
-            new PlistReader(NullLogger<PlistReader>.Instance),
-            runner,
-            new StubHttpClientFactory(new StubHttpMessageHandler()),
-            NullLogger<MacApplicationsScanner>.Instance)
-        {
-            BrewExecutablePath = "/opt/homebrew/bin/brew",
-        };
-
-        var discovered = new List<DiscoveredApp>();
-        await foreach (var app in scanner.ScanAsync())
-        {
-            discovered.Add(app);
-        }
-
-        await Assert.That(runner.SoftwareUpdateStarted.Task.IsCompletedSuccessfully).IsTrue();
-        await Assert.That(discovered.Select(a => a.Name)).Contains("macOS Sequoia 15.5-24F74");
     }
 
     [Test]
@@ -687,7 +607,7 @@ public sealed class MacApplicationsScannerTests
     {
         var handler = new StubHttpMessageHandler();
         var scanner = CreateScanner(handler);
-        var app = new DiscoveredApp(scanner, "Resolved", new AppIdentifier("Application", "Application", "Software Update"), AppKind.App)
+        var app = new DiscoveredApp(scanner, "Resolved", new AppIdentifier("Application", "Application", "Homebrew"), AppKind.App)
         {
             InstalledVersion = "1.0.0",
             LatestVersion = "2.0.0",
@@ -1259,8 +1179,8 @@ public sealed class MacApplicationsScannerTests
     }
 
     /// <summary>
-    /// Holds <c>brew info</c> until <c>softwareupdate</c> has started, so a scan that runs them one
-    /// after the other fails with a timeout instead of passing.
+    /// Signals when <c>brew info</c> starts, so a scan that runs it only after the app scan fails
+    /// with a timeout instead of passing.
     /// </summary>
     private sealed class BrewInfoOrderRunner : IProcessRunner
     {
@@ -1275,35 +1195,6 @@ public sealed class MacApplicationsScannerTests
             }
 
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
-        }
-
-        public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
-            (await RunAsync(exe, args, cancellationToken)).StandardOutput;
-    }
-
-    private sealed class SoftwareUpdateOrderRunner : IProcessRunner
-    {
-        public TaskCompletionSource SoftwareUpdateStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public async Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
-        {
-            if (exe.EndsWith("softwareupdate", StringComparison.Ordinal))
-            {
-                SoftwareUpdateStarted.TrySetResult();
-                const string output = """
-                                      * Label: macOS Sequoia 15.5-24F74
-                                          Title: macOS Sequoia 15.5, Version: 15.5, Size: 3000000KiB, Recommended: YES,
-                                      """;
-                return new ProcessResult(0, output, string.Empty);
-            }
-
-            if (args.StartsWith("info ", StringComparison.Ordinal))
-            {
-                await SoftwareUpdateStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-                return new ProcessResult(0, """{ "formulae": [], "casks": [] }""", string.Empty);
-            }
-
-            return new ProcessResult(0, string.Empty, string.Empty);
         }
 
         public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>

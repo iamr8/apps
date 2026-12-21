@@ -102,8 +102,7 @@ public sealed partial class MacApplicationsScanner(
     /// <inheritdoc/>
     public async IAsyncEnumerable<DiscoveredApp> ScanAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        // Started first: neither needs anything from the app scan, and each can take seconds.
-        var softwareUpdates = ReadSoftwareUpdatesAsync(cancellationToken);
+        // Started first: it needs nothing from the app scan and can take seconds.
         var brewInfo = ReadBrewInfoAsync(cancellationToken);
 
         await foreach (var app in EnumerateApps(cancellationToken))
@@ -113,11 +112,6 @@ public sealed partial class MacApplicationsScanner(
         }
 
         await foreach (var app in EnumerateHomebrew(brewInfo))
-        {
-            yield return app;
-        }
-
-        foreach (var app in await softwareUpdates.ConfigureAwait(false))
         {
             yield return app;
         }
@@ -182,7 +176,7 @@ public sealed partial class MacApplicationsScanner(
     /// <remarks>
     /// Follows the order of <c>CheckAppAsync</c>. An app with no update method of its own is looked
     /// up as a Homebrew cask, so its key is the path and bundle id that cask lookup derives from.
-    /// Apps whose latest version came from local Homebrew or softwareupdate data cost no request.
+    /// Apps whose latest version came from local Homebrew data cost no request.
     /// </remarks>
     public string? GetCacheKey(AppRecord record)
     {
@@ -631,107 +625,6 @@ public sealed partial class MacApplicationsScanner(
         {
             logger.LogWarning("'{Exe} update' failed (exit {Code}): {Error}", brewExe, result.ExitCode, result.StandardError.Trim());
         }
-    }
-
-    /// <summary>
-    /// Discovers pending macOS software updates via <c>softwareupdate --list --no-scan</c>.
-    /// Each item is emitted with <see cref="DiscoveredApp.LatestVersion"/> pre-filled so that
-    /// <c>CheckAppAsync</c> treats it as already resolved (no further remote check needed).
-    /// </summary>
-    /// <remarks>
-    /// <c>--no-scan</c> reads the result of macOS's own periodic background scan instead of
-    /// contacting Apple's servers synchronously. A live <c>--list</c> can block 10–50s on Apple's
-    /// latency and gate the entire scan phase; the cached result is effectively instant and stays
-    /// fresh because macOS scans on its own schedule.
-    /// </remarks>
-    private async Task<DiscoveredApp[]> ReadSoftwareUpdatesAsync(CancellationToken cancellationToken)
-    {
-        const string swuPath = "/usr/sbin/softwareupdate";
-        if (!File.Exists(swuPath))
-        {
-            return [];
-        }
-
-        var result = await runner.RunAsync(swuPath, "--list --no-scan", cancellationToken).ConfigureAwait(false);
-        var output = result.StandardOutput + result.StandardError;
-
-        return ParseSoftwareUpdates(output).Select(e => MakeSoftwareUpdateEntry(e.Label, e.Version)).ToArray();
-    }
-
-    /// <summary>
-    /// Parses the textual output of <c>softwareupdate --list --all</c> into label/version pairs.
-    /// Each pending update is delimited by a <c>* Label:</c> (or <c>** Label:</c>) line; the
-    /// optional version is read from a following <c>Version:</c> line. Pure and deterministic.
-    /// </summary>
-    internal static List<(string Label, string? Version)> ParseSoftwareUpdates(string output)
-    {
-        var entries = new List<(string Label, string? Version)>();
-        string? currentLabel = null;
-        string? currentVersion = null;
-
-        foreach (var raw in output.Split('\n'))
-        {
-            var line = raw.TrimEnd();
-            var trimmed = line.TrimStart();
-
-            if (trimmed.StartsWith("* Label:", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("** Label:", StringComparison.OrdinalIgnoreCase))
-            {
-                if (currentLabel is not null)
-                {
-                    entries.Add((currentLabel, currentVersion));
-                }
-
-                var labelIdx = line.IndexOf("Label:", StringComparison.OrdinalIgnoreCase);
-                currentLabel = line[(labelIdx + "Label:".Length)..].Trim();
-                currentVersion = null;
-                continue;
-            }
-
-            if (currentLabel is not null && line.Contains("Version:", StringComparison.OrdinalIgnoreCase))
-            {
-                currentVersion = ExtractVersionFromSoftwareUpdateLine(line);
-            }
-        }
-
-        if (currentLabel is not null)
-        {
-            entries.Add((currentLabel, currentVersion));
-        }
-
-        return entries;
-    }
-
-    private DiscoveredApp MakeSoftwareUpdateEntry(string label, string? version)
-    {
-        return new DiscoveredApp(this,
-            label,
-            new AppIdentifier(Name, "Software Update"),
-            AppKind.App)
-        {
-            LatestVersion = version,
-            UpdateInfo = version,
-            Attribute = AppAttribute.None,
-        };
-    }
-
-    /// <summary>
-    /// Reads the version token from a single <c>softwareupdate</c> output line containing a
-    /// <c>Version:</c> marker, stopping at the first comma (e.g. <c>"Version: 13.5, Size: …"</c>
-    /// yields <c>13.5</c>). Returns <see langword="null"/> when no marker is present.
-    /// </summary>
-    internal static string? ExtractVersionFromSoftwareUpdateLine(string line)
-    {
-        const string marker = "Version:";
-        var idx = line.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0)
-        {
-            return null;
-        }
-
-        var after = line[(idx + marker.Length)..].TrimStart();
-        var commaIdx = after.IndexOf(',');
-        return commaIdx >= 0 ? after[..commaIdx].Trim() : after.Trim();
     }
 
     private async Task<DiscoveredApp> GetElectronApp(string bundlePath, string name, string version, string bundleId, List<DiscoveredApp> subApps, PlistInfo plist, CancellationToken cancellationToken)
