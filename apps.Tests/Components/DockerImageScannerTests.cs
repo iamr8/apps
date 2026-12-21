@@ -76,6 +76,48 @@ public sealed class DockerImageScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_WhenRemoteDigestDiffers_LabelsLatestWithTheMatchingTag()
+    {
+        // Breaks if the digest is replaced (the outdated check needs it) or the matching tag is not looked up.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/v2/repositories/library/postgres/tags/16", $$"""{ "name": "16", "digest": "{{RemoteDigest}}" }""")
+            .WithJson(
+                "/v2/repositories/library/postgres/tags",
+                $$"""
+                  {
+                    "results": [
+                      { "name": "17.8", "digest": "sha256:3333" },
+                      { "name": "16.16-trixie", "digest": "{{RemoteDigest}}" },
+                      { "name": "16.16", "digest": "{{RemoteDigest}}" },
+                      { "name": "16", "digest": "{{RemoteDigest}}" }
+                    ]
+                  }
+                  """);
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: "postgres:16", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(RemoteDigest);
+        await Assert.That(record.App.LatestVersionLabel).IsEqualTo("16.16");
+    }
+
+    [Test]
+    [Arguments("16", "16.16-trixie,16.16,16-trixie,16", "16.16")]
+    [Arguments("16-alpine", "16.16-alpine3.25,16.16-alpine,16-alpine3.25,16-alpine", "16.16-alpine")]
+    [Arguments("latest", "latest,trixie,8.12.2-trixie,8.12.2,8.12-trixie,8.12,8-trixie,8", "8.12.2")]
+    [Arguments("24.04", "noble-20261214,noble,24.04", "noble-20261214")]
+    [Arguments("16", "16", null)]
+    public async Task PickReadableTag_PrefersTheMostSpecificVersionWithTheSameVariant(string current, string matching, string? expected)
+    {
+        // Breaks if a different variant (16.16-trixie for 16) or a less specific tag (8.12 for latest) is picked.
+        var tag = DockerImageScanner.PickReadableTag(current, matching.Split(','));
+
+        await Assert.That(tag).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task CheckAsync_WhenRemoteDigestMatchesLocal_LeavesLatestUnset()
     {
         var handler = new StubHttpMessageHandler()

@@ -193,6 +193,17 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             }
 
             ApplyRemoteDigest(record, remoteDigest);
+            if (record.App.LatestVersion is not null)
+            {
+                await LabelLatestTagAsync(
+                    client,
+                    record,
+                    $"{ns}/{repo}",
+                    tag,
+                    remoteDigest,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -200,6 +211,47 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             logger.LogWarning(ex, "Failed to fetch digest update for {Image}", imageRef);
             record.CheckFailed = true;
             await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Labels the new digest with a readable tag from the newest page of the repository's Docker Hub tags.
+    /// Keeps the digest when no other tag on that page has it or the request fails.
+    /// </summary>
+    /// <remarks>
+    /// Tags that move together are pushed together, so the newest page holds the tags that share the new digest.
+    /// The label is only for display, so a failure here does not fail the check.
+    /// </remarks>
+    private async Task LabelLatestTagAsync(
+        HttpClient client,
+        AppRecord record,
+        string repoPath,
+        string tag,
+        string remoteDigest,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await client
+                .GetAsync($"/v2/repositories/{repoPath}/tags?page_size=100&ordering=last_updated", cancellationToken)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogDebug("Docker Hub answered {Status} for the tags of {Repo}", (int)response.StatusCode, repoPath);
+                return;
+            }
+
+            var page = await response.Content
+                .ReadFromJsonAsync(DockerJsonContext.Default.DockerTagPage, cancellationToken)
+                .ConfigureAwait(false);
+            var matching = page?.Results?
+                .Where(t => t.Name is not null && string.Equals(t.Digest, remoteDigest, StringComparison.Ordinal))
+                .Select(t => t.Name!) ?? [];
+            record.App.LatestVersionLabel = PickReadableTag(tag, matching);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Failed to read the tags of {Repo}", repoPath);
         }
     }
 
@@ -298,6 +350,9 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
 
     [GeneratedRegex(@"(\w+)=""([^""]*)""", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
     private static partial Regex ChallengeParameterRegex();
+
+    [GeneratedRegex(@"^\d+(?:\.\d+)*", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
+    private static partial Regex TagVersionRegex();
 
     private DiscoveredApp? ParseLine(string line, HashSet<string> seen, HashSet<string> localImageIds)
     {
@@ -413,6 +468,54 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
         return path.Length > 0 && tag.Length > 0;
     }
 
+    /// <summary>
+    /// Picks the most readable of the tags that share the new digest: the most specific version of the same
+    /// variant (<c>16</c> → <c>16.16</c>, <c>16-alpine</c> → <c>16.16-alpine</c>, <c>latest</c> → <c>8.12.2</c>),
+    /// else the longest other tag (<c>24.04</c> → <c>noble-20261214</c>).
+    /// Returns <see langword="null"/> when no other tag matches.
+    /// </summary>
+    internal static string? PickReadableTag(string currentTag, IEnumerable<string> matchingTags)
+    {
+        var (version, variant) = SplitTag(currentTag);
+        if (version.Length == 0)
+        {
+            variant = currentTag == "latest" ? "" : "-" + currentTag;
+        }
+
+        string? best = null;
+        var bestParts = 0;
+        string? longest = null;
+        foreach (var tag in matchingTags)
+        {
+            if (tag == currentTag)
+            {
+                continue;
+            }
+
+            if (longest is null || tag.Length > longest.Length)
+            {
+                longest = tag;
+            }
+
+            var (tagVersion, tagVariant) = SplitTag(tag);
+            if (tagVersion.Length == 0
+                || tagVariant != variant
+                || (version.Length > 0 && !tagVersion.StartsWith(version + ".", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            var parts = tagVersion.Count(c => c == '.') + 1;
+            if (parts > bestParts)
+            {
+                best = tag;
+                bestParts = parts;
+            }
+        }
+
+        return best ?? longest;
+    }
+
     internal static bool HasRegistryHost(string repo)
     {
         var slashIdx = repo.IndexOf('/');
@@ -453,6 +556,13 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
         repo = imageNoTag[(slashIdx + 1)..];
         return !string.IsNullOrWhiteSpace(ns) && !string.IsNullOrWhiteSpace(repo);
     }
+
+    /// <summary>Splits a tag into its leading version (<c>16.16</c>) and the variant after it (<c>-alpine</c>).</summary>
+    private static (string Version, string Variant) SplitTag(string tag)
+    {
+        var version = TagVersionRegex().Match(tag).Value;
+        return (version, tag[version.Length..]);
+    }
 }
 
 internal sealed class DockerTagInfo
@@ -482,6 +592,13 @@ internal sealed class DockerImageInfo
     public string? Digest { get; init; }
 }
 
+/// <summary>One page of a Docker Hub repository's tags.</summary>
+internal sealed class DockerTagPage
+{
+    [JsonPropertyName("results")]
+    public DockerTagInfo[]? Results { get; init; }
+}
+
 /// <summary>An anonymous registry token. Registries name the field <c>token</c> or <c>access_token</c>.</summary>
 internal sealed class RegistryToken
 {
@@ -493,5 +610,6 @@ internal sealed class RegistryToken
 }
 
 [JsonSerializable(typeof(DockerTagInfo))]
+[JsonSerializable(typeof(DockerTagPage))]
 [JsonSerializable(typeof(RegistryToken))]
 internal sealed partial class DockerJsonContext : JsonSerializerContext;
