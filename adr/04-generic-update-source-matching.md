@@ -1,0 +1,80 @@
+# Generic Update-Source Matching for Mac Apps
+
+> Status: **proposed** for 0.3. No code is changed.
+
+## Problem
+
+A Mac app with no update source is marked unchecked. In a real run, 7 of 129 apps had none. Each one
+could be fixed with its own rule, but app-specific rules do not scale and break when a vendor renames
+an app. This record finds rules that use only data every app has.
+
+| App | Why no source was found |
+|---|---|
+| Superhuman Go (`com.grammarly.ProjectLlama`) | The `grammarly-desktop` cask installs `Grammarly Desktop.app`, so the name-derived token never finds it. |
+| logioptionsplus (`com.logi.optionsplus`) | The `logi-options+` token cannot be derived from the folder name, and the cask has no `app` artifact. |
+| LogiPluginService | Its id appears only in the `logi-options+` `zap` list. |
+| Numbers, Pages, Keynote 14.5 | The App Store listing (`com.apple.iWork.*`, store id 409203825) no longer exists. Apple lists new apps (`com.apple.Numbers`, 16.0) instead. |
+| Chrome Glass | No cask, no feed. |
+
+The checklist also calls these apps "failures" while the footer calls them "unchecked". No check
+failed: the log shows 0 errors.
+
+## Decision
+
+### 1. Match casks by bundle id
+
+The scanner finds a cask today by deriving tokens from the app name and folder, then fuzzy-matching
+them against `cask_names.txt`. A bundle id is a better key: it is unique, it does not change when an
+app is renamed, and casks already list it in their `uninstall` stanza.
+
+- **Source.** `https://formulae.brew.sh/api/cask.json`, Homebrew's public catalog of all casks
+  (2.2 MB gzip). It sends an `ETag`. Homebrew's own local cache is an internal format that has changed
+  before, so it is not used.
+- **Index.** Read the catalog with `Utf8JsonReader` and keep, per cask token, the ids in its
+  `uninstall` keys `quit`, `launchctl`, `signal` and `login_item`. `zap` is ignored: other casks list
+  shared files there (the `tidgi` cask's `zap` names VS Code's id). Store the index with its `ETag` in
+  `~/.local/share/apps/cask-index.json`. Refresh it with `If-None-Match` once a day.
+- **Lookup.** Runs only for an app that the current name and fuzzy steps did not match, so a run with
+  no misses costs nothing.
+  1. Casks that list the bundle id exactly. If none, casks that list an id starting with
+     `<bundle id>.` (Grammarly lists only `com.grammarly.ProjectLlama.LoginHelper` and similar).
+  2. Keep a cask only when most of its ids share the bundle id's vendor domain (the first two labels,
+     `com.google`). This drops casks that only quit another app, such as `wondershare-uniconverter`,
+     which quits `com.google.Chrome`.
+  3. Use the cask only when exactly one is left. Fetch its current version from
+     `/api/cask/{token}.json`, as today.
+
+A test run against the real catalog on one Mac gave no wrong matches. Five apps installed as casks
+matched their own cask. It also matched Superhuman Go to `grammarly-desktop` and logioptionsplus to
+`logi-options+`.
+
+### 2. Name a delisted App Store app
+
+An app with an App Store receipt whose lookup by store id and by bundle id both return no result is
+delisted. It stays unchecked, and the table shows "no longer in the App Store" so the reader knows why.
+A failed request is still an error, not a delisting.
+
+### 3. Count unchecked apart from failed
+
+The checklist row counts errors as failures and apps with no source as unchecked, the same split the
+footer uses: `Applications: 129 apps · 1 update · 7 unchecked`.
+
+## Not covered
+
+- LogiPluginService and Chrome Glass stay unchecked. A `zap`-only id is too weak, and Chrome Glass has
+  no source.
+- Delisted App Store apps do not move to their new listing. Only the vendor knows that two listings are
+  the same app.
+
+## Test scenarios
+
+- An app with a unique exact id in one cask's `uninstall` resolves to that cask.
+- An app whose id appears only as a prefix (`<id>.LoginHelper`) resolves when one cask is left.
+- A cask that lists the id but whose other ids belong to another vendor is dropped.
+- Two casks left after the vendor check: no match.
+- An id found only in `zap`: no match.
+- The index is not downloaded when every app matched by name.
+- A fresh index is not downloaded again within a day; a `304` keeps the stored index.
+- A catalog download failure leaves the app unchecked and logs a warning; the run goes on.
+- An App Store app with two empty lookups is shown as delisted; a failed lookup is an error.
+- The checklist shows unchecked apps as "unchecked" and only errors as "failures".

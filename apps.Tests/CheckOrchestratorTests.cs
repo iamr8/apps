@@ -192,6 +192,28 @@ public sealed class CheckOrchestratorTests
     }
 
     [Test]
+    public async Task CheckAsync_ResultMarkedUncheckedByClassify_IsNotCountedAsFailure()
+    {
+        // Breaks if the checklist is told an unchecked result failed: the row then says "1 failure"
+        // although the check raised no error.
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            OnClassify = (record, _) => record.CheckFailed = true,
+        };
+        var renderer = new LiveProgressRenderer([scanner]);
+        renderer.StartScan([scanner]);
+        var orchestrator = new CheckOrchestrator([scanner], NewCache(new FakeTimeProvider(Start)), renderer, NullLogger<CheckOrchestrator>.Instance);
+
+        await orchestrator.CheckAsync([Record(scanner, "app", "1.0")]);
+
+        var snapshot = renderer.GetChecklistSnapshot("S");
+        await Assert.That(snapshot.Failures).IsEqualTo(0);
+        await Assert.That(snapshot.State).IsEqualTo(ChecklistProgressState.Completed);
+    }
+
+    [Test]
     public async Task CheckAsync_CacheMiss_ChecksAndRecordsResult()
     {
         var cache = NewCache(new FakeTimeProvider(Start));
