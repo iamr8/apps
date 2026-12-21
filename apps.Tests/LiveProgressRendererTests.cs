@@ -118,6 +118,23 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    public async Task BuildVersionCell_ShowsTheLatestLabelInsteadOfTheRawVersion()
+    {
+        // Breaks if the cell shows the digest when a readable label is known.
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "postgres:16", new AppIdentifier("S", "S"), AppKind.DevTool)
+        {
+            Attribute = AppAttribute.DevTool | AppAttribute.Image,
+            InstalledVersion = "16",
+            LatestVersion = "sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea",
+            LatestVersionLabel = "16.16",
+        });
+
+        var cell = LiveProgressRenderer.BuildVersionCell(record, 36, outdated: true);
+
+        await Assert.That(System.Text.RegularExpressions.Regex.Replace(cell, @"\e\[[0-9;]*m", "").TrimEnd()).IsEqualTo("16 → 16.16");
+    }
+
+    [Test]
     public async Task BuildVersionCell_NoSourceReasonWinsOverAFullVersion()
     {
         // Breaks if the label is dropped to fit a long version: the row would then look up to date.

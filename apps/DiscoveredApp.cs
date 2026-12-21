@@ -48,6 +48,12 @@ public sealed record DiscoveredApp
 
     public string? LatestBuildNumber { get; set; }
 
+    /// <summary>
+    /// Readable form of <see cref="LatestVersion"/> for display, when <see cref="LatestVersion"/> is a digest.
+    /// The outdated check still compares <see cref="LatestVersion"/>.
+    /// </summary>
+    public string? LatestVersionLabel { get; set; }
+
     /// <summary>File system path to the binary / bundle / manifest.</summary>
     public string? Path { get; set; }
 
