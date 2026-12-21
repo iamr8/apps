@@ -1,112 +1,61 @@
 # apps
 
-A macOS CLI tool that discovers every installed application, SDK, runtime, developer tool, and library on your Mac and
-checks each one for available updates. Every run re-scans from scratch. Recent update-check results are cached for
-up to 12 hours, and `--refresh` checks everything again.
+Find out what is outdated on your Mac, from GUI apps to SDKs, CLI tools and editor extensions, with one command.
 
-The tool is **non-destructive**: it reports what is outdated but never performs updates itself.
+`apps` only reports. It never updates anything itself.
 
-![Build Status](https://img.shields.io/github/actions/workflow/status/iamr8/apps/ci.yml?branch=main&style=flat-square&label=build)
-![Security](https://img.shields.io/github/actions/workflow/status/iamr8/apps/security.yml?branch=main&style=flat-square&label=security)
-![Latest Release](https://img.shields.io/github/v/release/iamr8/apps?style=flat-square)
-![Last Commit](https://img.shields.io/github/last-commit/iamr8/apps?style=flat-square)
-[![Build and Release](https://github.com/iamr8/apps/actions/workflows/release.yml/badge.svg)](https://github.com/iamr8/apps/actions/workflows/release.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/iamr8/apps/ci.yml?branch=develop&style=flat-square&label=ci)](https://github.com/iamr8/apps/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/iamr8/apps?style=flat-square)](https://github.com/iamr8/apps/releases/latest)
 
-## Features
+## What it checks
 
-- Scans GUI applications from `/Applications` and `~/Applications`
-- Discovers Homebrew formulas and casks, App Store apps
-- Checks developer SDKs and runtimes: .NET, Node.js, Go, Xcode
-- Inspects globally installed tools: dotnet global tools, npm -g packages, Go binaries
-- Detects IDE extensions: VS Code, JetBrains plugins
-- Examines Docker images for digest changes
-- Identifies Electron apps and resolves their GitHub or generic update feeds
-- Parses Sparkle appcasts for indie macOS apps
-- Reports macOS Software Update items
-- Streams results live as checks complete
+| Kind (`--kind`) | Covers                                                                                                         |
+|-----------------|----------------------------------------------------------------------------------------------------------------|
+| `app`           | Apps in `/Applications` and `~/Applications`: App Store, Homebrew casks, Sparkle feeds, Electron update feeds |
+| `package`       | Homebrew formulae                                                                                              |
+| `dev`           | .NET SDKs, runtimes and global tools, Node.js and global npm packages, Go and Go binaries, Docker images, versioned CLI tools |
+| `ext`           | VS Code extensions, JetBrains plugins, Chrome extensions, Safari extensions                                    |
 
-## Architecture
+## Install
 
-The tool uses a three-stage concurrent pipeline:
+Requires macOS 15 or later.
 
-1. **Discovery** — all scanners run in parallel, streaming results through a bounded channel. Update-source matching (
-   e.g. Homebrew cask/formula resolution) happens inside each scanner.
-2. **Update Check** — discovered apps are grouped back by their owning scanner; all scanners check concurrently, and
-   results stream to a live renderer as each completes.
-3. **Security Audit** — all auditable packages are batch-queried against OSV.dev for known CVEs, then enriched with
-   patched-version info from the GitHub Advisory Database.
+```bash
+curl -fsSLO https://github.com/iamr8/apps/releases/latest/download/apps-osx-arm64.tar.gz   # apps-osx-x64.tar.gz for Intel
+tar -xzf apps-osx-arm64.tar.gz
+./apps --install   # copies apps to /usr/local/bin
+```
 
-## Requirements
-
-- macOS 13 or later
+To update later, run `apps --upgrade`.
 
 ## Usage
 
 ```
-apps                    # scan + check for updates (show only outdated)
-apps --all | -a         # show all apps (outdated + up-to-date)
-apps --kind | -k <kind> # show all apps of a specific kind
-apps --dry-run | -d     # scan only -- discover apps without checking for updates
-apps --refresh | -r     # ignore cached update checks and check every app again
-apps --pin | -p <name>  # pin a package at its current version (suppresses updates)
-apps --unpin <name>     # remove a pin from a package
-apps --install          # install "apps" to /usr/local/bin so it can be run from anywhere
-apps --upgrade | -u     # update "apps" to the latest version if a newer one is available
-apps --upgrade --pre    # also update to a pre-release version
-apps --version | -v     # show the current version of apps
+apps                    # show outdated items
+apps -a, --all          # show everything, up to date included
+apps -k, --kind <kind>  # show one kind: app | package | dev | ext
+apps -d, --dry-run      # list what is installed, without checking for updates
+apps -r, --refresh      # skip the cache and check everything again
+apps -p, --pin <name>   # stop reporting updates for a package
+apps --unpin <name>     # report updates for a package again
+apps -u, --upgrade      # update apps itself; add --pre for pre-releases
+apps -v, --version      # show the version
 ```
 
-### Kind Filter
+The latest version found for each item is cached for 12 hours (6 hours when nothing was found) in
+`~/.local/share/apps/cache.json`. Logs are in `~/.local/share/apps/log/`.
 
-| Value     | What it shows                                                       |
-|-----------|---------------------------------------------------------------------|
-| `app`     | GUI .app bundles (including Electron apps)                          |
-| `package` | Globally installed tools, runtimes, Homebrew formulas/casks, Docker |
-| `service` | Background daemons (LaunchAgents/Daemons, Login Items)              |
-| `ext`     | IDE extensions and editor plugins (VS Code, JetBrains)              |
+## Build from source
 
-## Supported Components
-
-| Component | What it covers                                                                                                                      | 
-|-----------|-------------------------------------------------------------------------------------------------------------------------------------|
-| Audit     | CVE scanning via OSV.dev + GitHub Advisory Database                                                                                 | 
-| Chrome    | Chrome extensions                                                                                                                   | 
-| Docker    | Docker images (local digest vs Docker Hub, or the registry in the image name)                                                       | 
-| Dotnet    | .NET SDKs, runtimes, NuGet global tools                                                                                             | 
-| Go        | Go binaries and tools in GOPATH/bin                                                                                                 | 
-| JetBrains | JetBrains IDE plugins (IDEA, Rider, WebStorm, etc.)                                                                                 | 
-| MacOs     | GUI .app bundles, Homebrew formulas/casks, App Store apps, Sparkle & Electron apps, macOS Software Update, Xcode, Safari extensions | 
-| Node      | Node.js, npm global packages                                                                                                        | 
-| VsCode    | VS Code extensions (marketplace)                                                                                                    | 
-| VersionedCli | CLI tools installed into versioned folders (Claude Code), checked against the matching Homebrew cask                             |
-
-## Installation
-
-### Build from Source
-
-- .NET 11 SDK (for building from source)
+Requires the .NET 11 SDK.
 
 ```bash
 git clone https://github.com/iamr8/apps.git
 cd apps
-dotnet publish apps/apps.csproj -c Release -r osx-arm64 -o publish
+dotnet publish apps/apps.csproj -c Release -r osx-arm64 -o publish   # osx-x64 for Intel
+./publish/apps --install
 ```
-
-For Intel Macs, use `-r osx-x64` instead.
-
-The self-contained, trimmed, AOT-compiled binary will be at `publish/apps`.
-
-To make it available system-wide:
-
-```bash
-sudo cp publish/apps /usr/local/bin/apps
-```
-
-Now you can run `apps` from any directory.
 
 ## License
 
-This project is licensed under the [Creative Commons Attribution-NonCommercial 4.0 International License](LICENSE).
-
-You are free to use, share, and adapt this software for non-commercial purposes only.
-
+[CC BY-NC 4.0](LICENSE): free for non-commercial use.

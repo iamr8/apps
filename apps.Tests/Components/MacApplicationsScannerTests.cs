@@ -862,6 +862,32 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task RefreshBrewApiCacheIfStaleAsync_DefaultMaxAge_RefreshesCacheOlderThanHomebrewWindow()
+    {
+        // Breaks if the default window grows past Homebrew's own 450 s: a 10-minute-old cache then
+        // counts as fresh, and a release published since the last refresh is missed.
+        var dir = CreateTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "packages.jws.json");
+            await File.WriteAllTextAsync(file, "{}");
+            var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            File.SetLastWriteTimeUtc(file, now.UtcDateTime.AddMinutes(-10));
+
+            var runner = new FakeProcessRunner().WithSuccess("/opt/homebrew/bin/brew", "update --quiet", "Updated");
+            var scanner = CreateScanner(new StubHttpMessageHandler(), runner);
+
+            await scanner.RefreshBrewApiCacheIfStaleAsync("/opt/homebrew/bin/brew", dir, now, MacApplicationsScanner.DefaultBrewCacheMaxAge, CancellationToken.None);
+
+            await Assert.That(runner.Invocations).Contains("/opt/homebrew/bin/brew update --quiet");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Test]
     public async Task RefreshBrewApiCacheIfStaleAsync_FreshCache_SkipsBrewUpdate()
     {
         var dir = CreateTempDir();

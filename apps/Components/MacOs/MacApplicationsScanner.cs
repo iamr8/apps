@@ -32,7 +32,8 @@ public sealed partial class MacApplicationsScanner(
     private Dictionary<string, bool> _appsExecutablePaths = [];
     private string? _brewExecutablePath;
 
-    private static readonly TimeSpan DefaultBrewCacheMaxAge = TimeSpan.FromHours(6);
+    // Homebrew's own HOMEBREW_API_AUTO_UPDATE_SECS default, so a release is seen as soon as brew sees it.
+    internal static readonly TimeSpan DefaultBrewCacheMaxAge = TimeSpan.FromSeconds(450);
 
     private static readonly HashSet<string> ChannelMarkers = new(StringComparer.Ordinal)
     {

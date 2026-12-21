@@ -17,8 +17,50 @@ permissions:
   contents: read
 
 jobs:
+  # Changes that touch no build input (docs, other workflows) skip the build jobs. Their required
+  # checks then count as skipped, which GitHub treats as passed. If the file list cannot be read,
+  # everything runs.
+  changes:
+    name: Detect source changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      source: ${{ steps.filter.outputs.source }}
+
+    steps:
+      - name: List changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" -q '.[].filename') || files=""
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" -q '.files[].filename') || files=""
+          else
+            files=""
+          fi
+
+          build_inputs='(\.cs|\.csproj|\.slnx)$|^(global\.json|\.editorconfig|VERSION|\.github/workflows/ci\.yml)$'
+          if [ -n "$files" ] && ! grep -qE "$build_inputs" <<< "$files"; then
+            echo "No build input changed:"
+            printf '%s\n' "$files"
+            echo "source=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "source=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build & Test
+    needs: changes
+    if: needs.changes.outputs.source != 'false'
     runs-on: macos-15
 
     steps:
@@ -41,6 +83,8 @@ jobs:
 
   aot-publish:
     name: AOT Publish (${{ matrix.rid }})
+    needs: changes
+    if: needs.changes.outputs.source != 'false'
     runs-on: macos-15
     strategy:
       matrix:
@@ -71,10 +115,13 @@ jobs:
   # name, so this job keeps that name and passes only when every RID passed.
   aot-publish-result:
     name: AOT Publish Smoke Test
-    needs: aot-publish
+    needs: [ changes, aot-publish ]
     if: always()
     runs-on: ubuntu-latest
 
     steps:
       - name: Check every RID passed
-        run: test "${{ needs.aot-publish.result }}" = success
+        run: |
+          test "${{ needs.aot-publish.result }}" = success || {
+            test "${{ needs.changes.outputs.source }}" = false && test "${{ needs.aot-publish.result }}" = skipped
+          }
