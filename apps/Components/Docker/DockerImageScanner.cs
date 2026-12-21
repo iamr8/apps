@@ -196,6 +196,17 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             }
 
             ApplyRemoteDigest(record, remoteDigest);
+            var platformDigest = tagInfo?.Images?
+                .FirstOrDefault(img =>
+                    string.Equals(img.Os, "linux", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(img.Architecture, PreferredArch, StringComparison.OrdinalIgnoreCase))
+                ?.Digest;
+            if (record.App.LatestVersion is not null
+                && await IsSameImageForThisPlatformAsync(record, platformDigest, cancellationToken).ConfigureAwait(false))
+            {
+                record.App.LatestVersion = null;
+            }
+
             if (record.App.LatestVersion is not null)
             {
                 await LabelLatestTagAsync(
@@ -301,6 +312,15 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
                 if (response.Headers.TryGetValues("Docker-Content-Digest", out var digests) && digests.FirstOrDefault() is { Length: > 0 } remoteDigest)
                 {
                     ApplyRemoteDigest(record, remoteDigest);
+                    if (record.App.LatestVersion is not null
+                        && await IsSameImageForThisPlatformAsync(
+                            record,
+                            await FetchPlatformDigestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false),
+                            cancellationToken).ConfigureAwait(false))
+                    {
+                        record.App.LatestVersion = null;
+                    }
+
                     if (record.App.LatestVersion is not null)
                     {
                         await LabelRegistryTagAsync(
@@ -322,6 +342,69 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             logger.LogWarning(ex, "Failed to fetch digest update for {Image}", record.App.UpdateInfo);
             record.CheckFailed = true;
             await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the local image for this CPU is the same as the remote one,
+    /// even though the multi-arch index digest changed.
+    /// </summary>
+    /// <remarks>
+    /// A registry can push a new index (for example with new attestations) around unchanged images, which
+    /// would show as an update. Docker's classic image store keeps only the index digest, so it reads no
+    /// platform digest and the index comparison stands.
+    /// </remarks>
+    private async Task<bool> IsSameImageForThisPlatformAsync(AppRecord record, string? remotePlatformDigest, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(remotePlatformDigest))
+        {
+            return false;
+        }
+
+        var result = await runner
+            .RunAsync(_executablePath!, $"image inspect --platform linux/{PreferredArch} {record.App.UpdateInfo} --format {{{{.Descriptor.Digest}}}}", cancellationToken)
+            .ConfigureAwait(false);
+        return result.Success && string.Equals(result.StandardOutput.Trim(), remotePlatformDigest, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads the multi-arch index behind <paramref name="manifestUri"/> and returns the digest of the Linux
+    /// image for this CPU, or <see langword="null"/> when the tag has no index or the request fails.
+    /// </summary>
+    private async Task<string?> FetchPlatformDigestAsync(HttpClient client, Uri manifestUri, string? token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, manifestUri);
+            foreach (var mediaType in ManifestMediaTypes)
+            {
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(mediaType));
+            }
+
+            if (token is not null)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var index = await response.Content
+                .ReadFromJsonAsync(DockerJsonContext.Default.OciIndex, cancellationToken)
+                .ConfigureAwait(false);
+            return index?.Manifests?
+                .FirstOrDefault(m =>
+                    string.Equals(m.Platform?.Os, "linux", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(m.Platform?.Architecture, PreferredArch, StringComparison.OrdinalIgnoreCase))
+                ?.Digest;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Failed to read the image index at {Uri}", manifestUri);
+            return null;
         }
     }
 
@@ -683,6 +766,31 @@ internal sealed class DockerTagPage
     public DockerTagInfo[]? Results { get; init; }
 }
 
+/// <summary>An OCI image index (multi-arch manifest list): one image manifest per platform.</summary>
+internal sealed class OciIndex
+{
+    [JsonPropertyName("manifests")]
+    public OciDescriptor[]? Manifests { get; init; }
+}
+
+internal sealed class OciDescriptor
+{
+    [JsonPropertyName("digest")]
+    public string? Digest { get; init; }
+
+    [JsonPropertyName("platform")]
+    public OciPlatform? Platform { get; init; }
+}
+
+internal sealed class OciPlatform
+{
+    [JsonPropertyName("os")]
+    public string? Os { get; init; }
+
+    [JsonPropertyName("architecture")]
+    public string? Architecture { get; init; }
+}
+
 /// <summary>A registry's tag list for one repository.</summary>
 internal sealed class RegistryTagList
 {
@@ -703,5 +811,6 @@ internal sealed class RegistryToken
 [JsonSerializable(typeof(DockerTagInfo))]
 [JsonSerializable(typeof(DockerTagPage))]
 [JsonSerializable(typeof(RegistryTagList))]
+[JsonSerializable(typeof(OciIndex))]
 [JsonSerializable(typeof(RegistryToken))]
 internal sealed partial class DockerJsonContext : JsonSerializerContext;

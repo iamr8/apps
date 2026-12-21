@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 
 using apps.Components.Docker;
 using apps.Tests.Fakes;
@@ -16,6 +17,9 @@ public sealed class DockerImageScannerTests
 {
     private const string LocalDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     private const string RemoteDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    private const string PlatformDigest = "sha256:4444444444444444444444444444444444444444444444444444444444444444";
+
+    private static readonly string Arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
 
     [Test]
     [Arguments("nginx", "library", "nginx", "latest")]
@@ -115,6 +119,65 @@ public sealed class DockerImageScannerTests
         var tag = DockerImageScanner.PickReadableTag(current, matching.Split(','));
 
         await Assert.That(tag).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(PlatformDigest, false)]
+    [Arguments("sha256:5555555555555555555555555555555555555555555555555555555555555555", true)]
+    public async Task CheckAsync_IndexChanged_ComparesTheImageForThisPlatform(string localPlatformDigest, bool expectUpdate)
+    {
+        // Breaks if a new multi-arch index alone (same image for this CPU, as with ubuntu:24.04) counts as an update.
+        var handler = new StubHttpMessageHandler()
+            .WithJson(
+                "/v2/repositories/library/ubuntu/tags/24.04",
+                $$"""
+                  {
+                    "name": "24.04",
+                    "digest": "{{RemoteDigest}}",
+                    "images": [
+                      { "os": "linux", "architecture": "amd64", "digest": "{{PlatformDigest}}" },
+                      { "os": "linux", "architecture": "arm64", "digest": "{{PlatformDigest}}" }
+                    ]
+                  }
+                  """);
+        var runner = new FakeProcessRunner().WithSuccess(string.Empty, InspectArgs("ubuntu:24.04"), localPlatformDigest + "\n");
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "ubuntu:24.04", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(expectUpdate ? RemoteDigest : null);
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryIndexChangedButImageSame_ReportsNoUpdate()
+    {
+        // Breaks if an image on another registry skips the per-platform comparison.
+        var handler = new StubHttpMessageHandler()
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0", request => request.Method == HttpMethod.Head
+                ? Manifest(RemoteDigest)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""
+                          {
+                            "manifests": [
+                              { "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666", "platform": { "os": "linux", "architecture": "arm" } },
+                              { "digest": "{{PlatformDigest}}", "platform": { "os": "linux", "architecture": "{{Arch}}" } }
+                            ]
+                          }
+                          """),
+                });
+        var runner = new FakeProcessRunner().WithSuccess(string.Empty, InspectArgs("mcr.microsoft.com/dotnet/aspnet:8.0"), PlatformDigest);
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "mcr.microsoft.com/dotnet/aspnet:8.0", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsNull();
     }
 
     [Test]
@@ -376,8 +439,11 @@ public sealed class DockerImageScannerTests
         return response;
     }
 
-    private static DockerImageScanner CreateScanner(StubHttpMessageHandler handler) =>
-        new(new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<DockerImageScanner>.Instance);
+    private static DockerImageScanner CreateScanner(StubHttpMessageHandler handler, FakeProcessRunner? runner = null) =>
+        new(runner ?? new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<DockerImageScanner>.Instance);
+
+    // The scanner's docker path is null until IsAvailable runs, so the fake sees the bare arguments.
+    private static string InspectArgs(string imageRef) => $"image inspect --platform linux/{Arch} {imageRef} --format {{{{.Descriptor.Digest}}}}";
 
     private static AppRecord ImageRecord(DockerImageScanner scanner, string imageRef, string localDigest)
     {
