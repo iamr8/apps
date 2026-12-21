@@ -50,9 +50,10 @@ matched their own cask. It also matched Superhuman Go to `grammarly-desktop` and
 
 ### 2. Name a delisted App Store app
 
-An app with an App Store receipt whose lookup by store id and by bundle id both return no result is
-delisted. It stays unchecked, and the table shows "no longer in the App Store" so the reader knows why.
-A failed request is still an error, not a delisting.
+An App Store app whose lookup returns no Mac version has lost its listing: it was delisted or replaced
+by a new app. The table shows "not in the Mac App Store". As with "not on Docker Hub", an item with a
+known reason is not counted as unchecked. The label is set when results are classified, so a cached
+"not found" keeps it. A failed request is not cached and is not labeled.
 
 ### 3. Count unchecked apart from failed
 
@@ -76,5 +77,6 @@ footer uses: `Applications: 129 apps · 1 update · 7 unchecked`.
 - The index is not downloaded when every app matched by name.
 - A fresh index is not downloaded again within a day; a `304` keeps the stored index.
 - A catalog download failure leaves the app unchecked and logs a warning; the run goes on.
-- An App Store app with two empty lookups is shown as delisted; a failed lookup is an error.
+- An App Store app with no Mac result is labeled "not in the Mac App Store", also from the cache; a
+  failed lookup is not labeled.
 - The checklist shows unchecked apps as "unchecked" and only errors as "failures".

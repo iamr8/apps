@@ -740,9 +740,10 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
-    public async Task ClassifyResult_AppleAppStoreAppWithoutResult_MarksUnchecked()
+    public async Task ClassifyResult_AppStoreAppWithoutResult_IsLabeledNotInMacAppStore()
     {
-        // Breaks if an App Store app from Apple (Keynote) is labeled as updated by macOS: the App Store updates it.
+        // Breaks if an App Store app the lookup cannot find (the delisted Keynote 14) is labeled as updated by
+        // macOS, or is left unchecked with no reason.
         var scanner = CreateScanner(new StubHttpMessageHandler());
         var record = ManualRecord(scanner, "Keynote", "com.apple.iWork.Keynote");
         record.App.Attribute |= AppAttribute.AppStoreApp;
@@ -750,7 +751,8 @@ public sealed class MacApplicationsScannerTests
         scanner.ClassifyResult(record, error: false);
 
         await Assert.That(record.ManagedBy).IsNull();
-        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(record.NoSourceReason).IsEqualTo("not in the Mac App Store");
+        await Assert.That(record.CheckFailed).IsFalse();
     }
 
     [Test]

@@ -122,8 +122,8 @@ public sealed partial class MacApplicationsScanner(
     /// <remarks>
     /// An app checked through a sub-app (its Homebrew cask) is resolved. A failed lookup that keeps its
     /// normal look (<see cref="AppRecord.SkipCache"/>) is left alone, as is a PWA, which has no update source
-    /// of its own. An App Store app is never managed by something else:
-    /// the App Store updates it, even when the lookup found nothing.
+    /// of its own. An App Store app is never managed by something else: the App Store updates it. When the
+    /// lookup found no Mac version, its listing is gone (delisted or replaced by a new app), so it is labeled.
     /// </remarks>
     public void ClassifyResult(AppRecord record, bool error)
     {
@@ -137,7 +137,14 @@ public sealed partial class MacApplicationsScanner(
             return;
         }
 
-        record.ManagedBy = app.Attribute.HasFlag(AppAttribute.AppStoreApp) ? null : ResolveManagedBy(app.BundleId, app.Path);
+        if (app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            record.NoSourceReason = "not in the Mac App Store";
+            logger.LogDebug("No Mac App Store listing for {AppName}", app.Name);
+            return;
+        }
+
+        record.ManagedBy = ResolveManagedBy(app.BundleId, app.Path);
         record.CheckFailed = record.ManagedBy is null;
         logger.LogDebug("No update source for {AppName}; managed by: {ManagedBy}", app.Name, record.ManagedBy ?? "unknown, marked unchecked");
     }
