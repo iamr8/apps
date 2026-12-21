@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 
 using apps.Components.Audit;
 
@@ -33,7 +34,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     private readonly Stopwatch _phaseStopwatch = new();
     private readonly Stopwatch _checklistStopwatch = new();
     private string _checklistHeading = "";
-    private int _renderedChecklistLines;
+    private string[] _renderedChecklist = [];
     private int _spinnerFrame;
     private bool _checklistVisible;
     private int _auditDone;
@@ -253,7 +254,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             {
                 ClearChecklist();
                 Console.Error.WriteLine(AnsiStyle.Red($"✗ {message}"));
-                _renderedChecklistLines = 0;
+                _renderedChecklist = [];
                 RenderChecklist();
                 return;
             }
@@ -494,7 +495,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
 
         Console.Error.WriteLine();
         _checklistVisible = false;
-        _renderedChecklistLines = 0;
+        _renderedChecklist = [];
     }
 
     private void RenderChecklist()
@@ -505,36 +506,30 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         }
 
         var lines = BuildChecklistLines(GetConsoleWidth());
-        ClearChecklist();
-        foreach (var line in lines)
-        {
-            Console.Error.Write("\e[2K");
-            Console.Error.WriteLine(line);
-        }
-
-        _renderedChecklistLines = lines.Length;
+        Console.Error.Write(BuildChecklistFrame(_renderedChecklist, lines));
+        _renderedChecklist = lines;
     }
 
     private void ClearChecklist()
     {
-        if (!AnsiStyle.IsAnsi || _renderedChecklistLines == 0)
+        if (!AnsiStyle.IsAnsi || _renderedChecklist.Length == 0)
         {
             return;
         }
 
-        Console.Error.Write($"\e[{_renderedChecklistLines}F");
-        for (var i = 0; i < _renderedChecklistLines; i++)
+        Console.Error.Write($"\e[{_renderedChecklist.Length}F");
+        for (var i = 0; i < _renderedChecklist.Length; i++)
         {
             Console.Error.Write("\e[2K");
-            if (i < _renderedChecklistLines - 1)
+            if (i < _renderedChecklist.Length - 1)
             {
                 Console.Error.Write("\e[1E");
             }
         }
 
-        if (_renderedChecklistLines > 1)
+        if (_renderedChecklist.Length > 1)
         {
-            Console.Error.Write($"\e[{_renderedChecklistLines - 1}F");
+            Console.Error.Write($"\e[{_renderedChecklist.Length - 1}F");
         }
     }
 
@@ -606,6 +601,34 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         return row.Updates > 0
             ? $": {count} · {FormatCount(row.Updates, "update")}"
             : $": {count} · up to date";
+    }
+
+    /// <summary>
+    /// Builds one terminal write that redraws the checklist in place and rewrites only the lines that changed.
+    /// </summary>
+    /// <remarks>
+    /// The terminal gets the frame in a single write and never sees an erased checklist, so it does not flicker.
+    /// Each changed line ends with an erase-to-end, which removes what is left of a longer old line.
+    /// </remarks>
+    internal static string BuildChecklistFrame(string[] previous, string[] next)
+    {
+        var frame = new StringBuilder();
+        if (previous.Length > 0)
+        {
+            frame.Append(CultureInfo.InvariantCulture, $"\e[{previous.Length}F");
+        }
+
+        for (var i = 0; i < next.Length; i++)
+        {
+            if (i >= previous.Length || !string.Equals(previous[i], next[i], StringComparison.Ordinal))
+            {
+                frame.Append(next[i]).Append("\e[K");
+            }
+
+            frame.Append('\n');
+        }
+
+        return frame.ToString();
     }
 
     private static string FormatCount(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";

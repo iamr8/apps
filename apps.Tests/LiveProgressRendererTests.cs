@@ -185,6 +185,26 @@ public sealed class LiveProgressRendererTests
         await Assert.That(completed.Discovered).IsEqualTo(3);
     }
 
+    [Test]
+    public async Task ChecklistFrame_FirstRenderWritesEveryLine()
+    {
+        // Breaks if the first frame moves the cursor up into earlier output.
+        var frame = LiveProgressRenderer.BuildChecklistFrame([], ["Scanning [0.1s]", "", "[ ] Go"]);
+
+        await Assert.That(frame).IsEqualTo("Scanning [0.1s]\e[K\n\e[K\n[ ] Go\e[K\n");
+    }
+
+    [Test]
+    public async Task ChecklistFrame_RewritesOnlyChangedLines()
+    {
+        // Breaks if unchanged lines are erased or written again.
+        var frame = LiveProgressRenderer.BuildChecklistFrame(
+            ["Scanning [0.1s]", "", "[✓] Go: 3 modules"],
+            ["Scanning [0.2s]", "", "[✓] Go: 3 modules"]);
+
+        await Assert.That(frame).IsEqualTo("\e[3FScanning [0.2s]\e[K\n\n\n");
+    }
+
     private static async Task AssertState(
         LiveProgressRenderer renderer,
         string scannerName,
