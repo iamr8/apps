@@ -715,6 +715,29 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_AppNoNameLeadsTo_ResolvesThroughCaskThatListsItsBundleId()
+    {
+        // Breaks if an app whose name gives no cask token (Superhuman Go, installed by grammarly-desktop) is
+        // not looked up by its bundle id.
+        const string catalog = """
+                               [ { "token": "grammarly-desktop", "artifacts": [
+                                 { "uninstall": [ { "launchctl": [ "com.grammarly.ProjectLlama.LoginHelper" ] } ] },
+                                 { "app": [ "Grammarly Installer.app", { "target": "Grammarly Desktop.app" } ] } ] } ]
+                               """;
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/api/cask.json", catalog)
+            .WithJson("/api/cask/grammarly-desktop.json", """{ "version": "1.219.1.1", "desc": "Grammarly for desktop" }""");
+        var scanner = CreateScanner(handler);
+        var record = ManualRecord(scanner, "Superhuman Go", "com.grammarly.ProjectLlama");
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo("1.219.1.1");
+        await Assert.That(record.App.Description).IsEqualTo("Grammarly for desktop");
+    }
+
+    [Test]
     public async Task ClassifyResult_NoSourceFound_MarksUnchecked()
     {
         // Breaks if an app nothing could check keeps looking up to date.
@@ -740,9 +763,10 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
-    public async Task ClassifyResult_AppleAppStoreAppWithoutResult_MarksUnchecked()
+    public async Task ClassifyResult_AppStoreAppWithoutResult_IsLabeledNotInMacAppStore()
     {
-        // Breaks if an App Store app from Apple (Keynote) is labeled as updated by macOS: the App Store updates it.
+        // Breaks if an App Store app the lookup cannot find (the delisted Keynote 14) is labeled as updated by
+        // macOS, or is left unchecked with no reason.
         var scanner = CreateScanner(new StubHttpMessageHandler());
         var record = ManualRecord(scanner, "Keynote", "com.apple.iWork.Keynote");
         record.App.Attribute |= AppAttribute.AppStoreApp;
@@ -750,7 +774,8 @@ public sealed class MacApplicationsScannerTests
         scanner.ClassifyResult(record, error: false);
 
         await Assert.That(record.ManagedBy).IsNull();
-        await Assert.That(record.CheckFailed).IsTrue();
+        await Assert.That(record.NoSourceReason).IsEqualTo("not in Mac App Store");
+        await Assert.That(record.CheckFailed).IsFalse();
     }
 
     [Test]
@@ -1133,6 +1158,11 @@ public sealed class MacApplicationsScannerTests
             NullLogger<MacApplicationsScanner>.Instance)
         {
             CaskTokenNames = new Lazy<string[]>(() => caskTokenNames ?? []),
+            CaskIndex = new CaskBundleIndex(
+                new StubHttpClientFactory(handler),
+                Path.Combine(Path.GetTempPath(), $"apps-cask-index-{Guid.NewGuid():N}.json"),
+                TimeProvider.System,
+                NullLogger.Instance),
         };
     }
 

@@ -205,6 +205,32 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    public async Task Checklist_ItemWithNoSource_CountsAsUncheckedNotFailure()
+    {
+        // Breaks if an item with no update source is counted as a failure again: the row then turns
+        // red and says "1 failure", while the footer calls the same item unchecked.
+        var scanner = new FakeScanner { Name = "Apps" };
+        var renderer = new LiveProgressRenderer([scanner]);
+
+        renderer.StartScan([scanner]);
+        renderer.RenderScannerProgress(scanner.Name, 2);
+        renderer.RenderScannerDone(scanner.Name);
+        renderer.StartCheck([(scanner, 2)]);
+        renderer.RenderCheckActive(scanner.Name);
+        renderer.RenderCheckProgress(scanner.Name, updateAvailable: true, failed: false);
+        renderer.RenderCheckProgress(scanner.Name, updateAvailable: false, failed: false, isUnchecked: true);
+        renderer.RenderCheckComplete();
+
+        var snapshot = renderer.GetChecklistSnapshot(scanner.Name);
+        await Assert.That(snapshot.State).IsEqualTo(ChecklistProgressState.Completed);
+        await Assert.That(snapshot.Failures).IsEqualTo(0);
+
+        var line = renderer.BuildChecklistLines(int.MaxValue)[2];
+        await Assert.That(line).Contains("1 update · 1 unchecked");
+        await Assert.That(line).DoesNotContain("failure");
+    }
+
+    [Test]
     public async Task Checklist_DryRunCompletesSuccessfulScanners()
     {
         var scanner = new FakeScanner { Name = "ScanOnly" };
