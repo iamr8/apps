@@ -2,7 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace apps.Components.MacOs;
 
-/// <summary>Registers macOS-native scanners (Applications, Homebrew, Software Update) and update checkers.</summary>
+/// <summary>Registers macOS-native scanners (Applications, Homebrew) and update checkers.</summary>
 public static class MacOsRegistration
 {
     /// <summary>Adds the macOS Applications scanner with integrated update checks.</summary>
