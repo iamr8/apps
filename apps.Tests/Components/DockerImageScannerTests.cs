@@ -306,6 +306,22 @@ public sealed class DockerImageScannerTests
         await Assert.That(handler.Requests.Count).IsEqualTo(3);
     }
 
+    [Test]
+    [Arguments("trixie")]
+    [Arguments("1.27")]
+    public async Task CheckAsync_WhenRemoteDigestDiffers_ReportsAnUpdateForAnyTag(string tag)
+    {
+        // Breaks if the tag and the digest are compared as text: "trixie" sorts after "sha256:…".
+        var handler = new StubHttpMessageHandler()
+            .WithJson($"/v2/repositories/library/debian/tags/{tag}", $$"""{ "name": "{{tag}}", "digest": "{{RemoteDigest}}" }""");
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: $"debian:{tag}", localDigest: LocalDigest);
+
+        await Check(scanner, record);
+
+        await Assert.That(record.UpdateAvailable).IsTrue();
+    }
+
     private static HttpResponseMessage Manifest(string digest)
     {
         var response = new HttpResponseMessage(HttpStatusCode.OK);
