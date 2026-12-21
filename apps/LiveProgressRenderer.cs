@@ -1072,7 +1072,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             return installed.Length <= versionW;
         }
 
-        var latest = (record.App.LatestVersion ?? Dash).Trim().Split(',')[0];
+        var latest = (record.App.LatestVersionLabel ?? record.App.LatestVersion ?? Dash).Trim().Split(',')[0];
         var halfW = (versionW - 3) / 2;
         return installed.Length <= halfW && latest.Length <= versionW - 3 - halfW;
     }
@@ -1091,7 +1091,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             return AnsiStyle.Truncate(installed, versionW).PadRight(versionW);
         }
 
-        var latest = (record.App.LatestVersion ?? Dash).Trim().Split(',')[0];
+        var latest = (record.App.LatestVersionLabel ?? record.App.LatestVersion ?? Dash).Trim().Split(',')[0];
         const string arrow = " → ";
 
         // Split the available width roughly in half so both sides get equal room.
