@@ -69,7 +69,14 @@ public sealed class AppRecord(DiscoveredApp app)
 
     public DiscoveredApp App { get; init; } = app;
 
-    public bool UpdateAvailable => VersionComparer.IsNewer(App.InstalledVersion, App.LatestVersion);
+    /// <summary><see langword="true"/> when <see cref="DiscoveredApp.LatestVersion"/> is newer than the installed version.</summary>
+    /// <remarks>
+    /// A <c>sha256:</c> latest version is a digest that a checker sets only when it differs from the local one,
+    /// so it counts as an update by itself. Compared with a tag such as <c>trixie</c>, it would sort as older.
+    /// </remarks>
+    public bool UpdateAvailable =>
+        App.LatestVersion?.StartsWith("sha256:", StringComparison.Ordinal) == true
+        || VersionComparer.IsNewer(App.InstalledVersion, App.LatestVersion);
 
     /// <summary>
     /// <see langword="true"/> when this app or any of its sub-apps has a newer version available.
