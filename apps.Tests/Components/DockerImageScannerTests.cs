@@ -290,6 +290,42 @@ public sealed class DockerImageScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_RegistryDigestDiffers_LabelsLatestWithTheMatchingTag()
+    {
+        // Breaks if the tag list or the candidate HEADs skip the anonymous token, or a tag with another digest is shown.
+        const string OtherDigest = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/token", """{ "token": "anon-token" }""")
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/latest", request => Authorized(request, () => Manifest(RemoteDigest)))
+            .WithResponder("/v2/pgedge/postgres-mcp/tags/list", request => Authorized(request, () => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{ "tags": ["1.1.0", "1.2.0-rc2", "1.3.0", "1.2.0", "sha-afc2928", "latest"] }"""),
+            }))
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/1.3.0", request => Authorized(request, () => Manifest(OtherDigest)))
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/1.2.0", request => Authorized(request, () => Manifest(RemoteDigest)));
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: "ghcr.io/pgedge/postgres-mcp:latest", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(RemoteDigest);
+        await Assert.That(record.App.LatestVersionLabel).IsEqualTo("1.2.0");
+    }
+
+    [Test]
+    [Arguments("8.0", "8.0,8.0.33,8.0-bookworm-slim,8.0.34,8.0.34-bookworm-slim,10.0.1", "8.0.34,8.0.33")]
+    [Arguments("latest", "latest,1.1,1.2.0,1.2,1.2.0-rc2,sha-11ab734", "1.2.0,1.2,1.1")]
+    [Arguments("16-alpine", "16-alpine,16.9-alpine,16.10-alpine,16.10", "16.10-alpine,16.9-alpine")]
+    public async Task RankCandidateTags_OrdersMoreSpecificVersionsOfTheSameVariantNewestFirst(string current, string tags, string expected)
+    {
+        // Breaks if versions sort as text (16.9 before 16.10), or another variant or a pre-release is a candidate.
+        var ranked = DockerImageScanner.RankCandidateTags(current, tags.Split(','));
+
+        await Assert.That(string.Join(',', ranked)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task CheckAsync_RegistryNeedsLogin_MarksUncheckedWithoutError()
     {
         // Breaks if a private image (401 even with an anonymous token) is reported as an error or as current.
@@ -328,6 +364,9 @@ public sealed class DockerImageScannerTests
         response.Headers.Add("Docker-Content-Digest", digest);
         return response;
     }
+
+    private static HttpResponseMessage Authorized(HttpRequestMessage request, Func<HttpResponseMessage> respond) =>
+        request.Headers.Authorization?.ToString() == "Bearer anon-token" ? respond() : Challenge("https://ghcr.io/token");
 
     private static HttpResponseMessage Challenge(string realm)
     {
