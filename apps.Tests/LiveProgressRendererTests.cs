@@ -135,6 +135,24 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
+    public async Task BuildVersionCell_ShowsTheInstalledLabelInsteadOfTheRawVersion()
+    {
+        // Breaks if the cell hides which version a moving tag such as latest holds.
+        var record = new AppRecord(new DiscoveredApp(new FakeScanner { Name = "S" }, "redis:latest", new AppIdentifier("S", "S"), AppKind.DevTool)
+        {
+            Attribute = AppAttribute.DevTool | AppAttribute.Image,
+            InstalledVersion = "latest",
+            InstalledVersionLabel = "latest (8.10.1)",
+            LatestVersion = "sha256:f0f308ce3b9a22a57e11df9e8d7fdfc48daf4351c3ca3d2c017a2fb0e9df071a",
+            LatestVersionLabel = "8.12.2",
+        });
+
+        var cell = LiveProgressRenderer.BuildVersionCell(record, 40, outdated: true);
+
+        await Assert.That(System.Text.RegularExpressions.Regex.Replace(cell, @"\e\[[0-9;]*m", "").TrimEnd()).IsEqualTo("latest (8.10.1) → 8.12.2");
+    }
+
+    [Test]
     public async Task BuildVersionCell_NoSourceReasonWinsOverAFullVersion()
     {
         // Breaks if the label is dropped to fit a long version: the row would then look up to date.

@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
@@ -216,6 +217,11 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
                     tag,
                     remoteDigest,
                     cancellationToken).ConfigureAwait(false);
+                await LabelInstalledVersionAsync(
+                    record,
+                    tag,
+                    candidate => FetchHubTagDigestAsync(client, $"{ns}/{repo}", candidate, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
             }
 
             await writer.WriteAsync((record, false), cancellationToken).ConfigureAwait(false);
@@ -331,6 +337,11 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
                             token,
                             remoteDigest,
                             cancellationToken).ConfigureAwait(false);
+                        await LabelInstalledVersionAsync(
+                            record,
+                            tag,
+                            candidate => FetchRegistryTagDigestAsync(client, new Uri($"https://{host}/v2/{path}/manifests/{candidate}"), token, cancellationToken),
+                            cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -343,6 +354,67 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             record.CheckFailed = true;
             await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Labels a moving tag with the version the local image holds, such as <c>latest (8.10.1)</c>. Takes the
+    /// version from the image's <c>*_VERSION</c> environment variables or its OCI version label, and shows it
+    /// only when the registry tag of that version still has the local digest.
+    /// </summary>
+    /// <remarks>
+    /// The image metadata alone is not proof: a base image can pass on its own version variable or label.
+    /// The label is only for display, so a failure here does not fail the check.
+    /// </remarks>
+    private async Task LabelInstalledVersionAsync(
+        AppRecord record,
+        string tag,
+        Func<string, Task<string?>> fetchTagDigest,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await runner
+                .RunAsync(_executablePath!, $"image inspect {record.App.UpdateInfo} --format \"{{{{json .Config}}}}\"", cancellationToken)
+                .ConfigureAwait(false);
+            if (!result.Success)
+            {
+                return;
+            }
+
+            var config = JsonSerializer.Deserialize(result.StandardOutput, DockerJsonContext.Default.DockerImageConfig);
+            foreach (var candidate in InstalledVersionCandidates(tag, config?.Env ?? [], config?.Labels).Take(MaxRegistryCandidates))
+            {
+                if (string.Equals(await fetchTagDigest(candidate).ConfigureAwait(false), record.App.Digest, StringComparison.Ordinal))
+                {
+                    record.App.InstalledVersionLabel = $"{tag} ({candidate})";
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Failed to find the installed version of {Image}", record.App.UpdateInfo);
+        }
+    }
+
+    private static async Task<string?> FetchHubTagDigestAsync(HttpClient client, string repoPath, string tag, CancellationToken cancellationToken)
+    {
+        using var response = await client.GetAsync($"/v2/repositories/{repoPath}/tags/{tag}", cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var info = await response.Content.ReadFromJsonAsync(DockerJsonContext.Default.DockerTagInfo, cancellationToken).ConfigureAwait(false);
+        return info?.Digest;
+    }
+
+    private static async Task<string?> FetchRegistryTagDigestAsync(HttpClient client, Uri manifestUri, string? token, CancellationToken cancellationToken)
+    {
+        using var response = await HeadManifestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false);
+        return response.IsSuccessStatusCode && response.Headers.TryGetValues("Docker-Content-Digest", out var digests)
+            ? digests.FirstOrDefault()
+            : null;
     }
 
     /// <summary>
@@ -642,11 +714,7 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
     /// </summary>
     internal static string[] RankCandidateTags(string currentTag, IEnumerable<string> tags)
     {
-        var (version, variant) = SplitTag(currentTag);
-        if (version.Length == 0)
-        {
-            variant = currentTag == "latest" ? "" : "-" + currentTag;
-        }
+        var (version, variant) = SplitCurrentTag(currentTag);
 
         var candidates = new List<(string Tag, long[] Version)>();
         foreach (var tag in tags)
@@ -664,6 +732,34 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
 
         candidates.Sort((a, b) => CompareVersionParts(b.Version, a.Version));
         return candidates.Select(c => c.Tag).ToArray();
+    }
+
+    /// <summary>
+    /// Builds the tags the local image may also have, from its <c>*_VERSION</c> environment variables and its
+    /// <c>org.opencontainers.image.version</c> label: <c>REDIS_VERSION=8.10.1</c> gives <c>8.10.1</c> for
+    /// <c>latest</c>, and <c>PG_VERSION=16.11</c> gives <c>16.11-alpine</c> for <c>16-alpine</c>. Keeps only
+    /// more specific versions of the same variant, in the order found.
+    /// </summary>
+    internal static string[] InstalledVersionCandidates(string currentTag, IEnumerable<string> env, IReadOnlyDictionary<string, string>? labels)
+    {
+        var variant = SplitCurrentTag(currentTag).Variant;
+        var values = env
+            .Select(e => e.Split('=', 2))
+            .Where(kv => kv.Length == 2 && kv[0].EndsWith("_VERSION", StringComparison.Ordinal))
+            .Select(kv => kv[1]);
+        if (labels is not null && labels.TryGetValue("org.opencontainers.image.version", out var label))
+        {
+            values = values.Append(label);
+        }
+
+        var candidates = values
+            .Select(v => TagVersionRegex().Match(v).Value)
+            .Where(v => v.Length > 0)
+            .Select(v => v + variant)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var allowed = RankCandidateTags(currentTag, candidates).ToHashSet(StringComparer.Ordinal);
+        return candidates.Where(allowed.Contains).ToArray();
     }
 
     internal static bool HasRegistryHost(string repo)
@@ -724,6 +820,16 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
         return a.Length.CompareTo(b.Length);
     }
 
+    /// <summary>
+    /// Splits the tag being checked like <see cref="SplitTag"/>. A tag with no version is a variant of its own
+    /// (<c>alpine</c> → <c>-alpine</c>), except <c>latest</c>, which matches plain version tags.
+    /// </summary>
+    private static (string Version, string Variant) SplitCurrentTag(string tag)
+    {
+        var (version, variant) = SplitTag(tag);
+        return version.Length > 0 ? (version, variant) : ("", tag == "latest" ? "" : "-" + tag);
+    }
+
     /// <summary>Splits a tag into its leading version (<c>16.16</c>) and the variant after it (<c>-alpine</c>).</summary>
     private static (string Version, string Variant) SplitTag(string tag)
     {
@@ -764,6 +870,16 @@ internal sealed class DockerTagPage
 {
     [JsonPropertyName("results")]
     public DockerTagInfo[]? Results { get; init; }
+}
+
+/// <summary>The part of a local image's config that names its version.</summary>
+internal sealed class DockerImageConfig
+{
+    [JsonPropertyName("Env")]
+    public string[]? Env { get; init; }
+
+    [JsonPropertyName("Labels")]
+    public Dictionary<string, string>? Labels { get; init; }
 }
 
 /// <summary>An OCI image index (multi-arch manifest list): one image manifest per platform.</summary>
@@ -812,5 +928,6 @@ internal sealed class RegistryToken
 [JsonSerializable(typeof(DockerTagPage))]
 [JsonSerializable(typeof(RegistryTagList))]
 [JsonSerializable(typeof(OciIndex))]
+[JsonSerializable(typeof(DockerImageConfig))]
 [JsonSerializable(typeof(RegistryToken))]
 internal sealed partial class DockerJsonContext : JsonSerializerContext;
