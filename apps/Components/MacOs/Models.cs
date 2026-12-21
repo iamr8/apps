@@ -140,6 +140,9 @@ public sealed class BrewCaskApiResponse
 {
     [JsonPropertyName("version")]
     public string? Version { get; init; }
+
+    [JsonPropertyName("desc")]
+    public string? Description { get; init; }
 }
 
 [JsonSerializable(typeof(ItunesLookupResponse))]

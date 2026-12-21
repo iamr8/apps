@@ -1,6 +1,6 @@
 # Generic Update-Source Matching for Mac Apps
 
-> Status: **proposed** for 0.3. No code is changed.
+> Status: **accepted** for 0.3.
 
 ## Problem
 
@@ -30,7 +30,7 @@ app is renamed, and casks already list it in their `uninstall` stanza.
 - **Source.** `https://formulae.brew.sh/api/cask.json`, Homebrew's public catalog of all casks
   (2.2 MB gzip). It sends an `ETag`. Homebrew's own local cache is an internal format that has changed
   before, so it is not used.
-- **Index.** Read the catalog with `Utf8JsonReader` and keep, per cask token, the ids in its
+- **Index.** Read the catalog one cask at a time (`DeserializeAsyncEnumerable`) and keep, per cask token, the ids in its
   `uninstall` keys `quit`, `launchctl`, `signal` and `login_item`. `zap` is ignored: other casks list
   shared files there (the `tidgi` cask's `zap` names VS Code's id). Store the index with its `ETag` in
   `~/.local/share/apps/cask-index.json`. Refresh it with `If-None-Match` once a day.
@@ -38,20 +38,23 @@ app is renamed, and casks already list it in their `uninstall` stanza.
   no misses costs nothing.
   1. Casks that list the bundle id exactly. If none, casks that list an id starting with
      `<bundle id>.` (Grammarly lists only `com.grammarly.ProjectLlama.LoginHelper` and similar).
-  2. Keep a cask only when most of its ids share the bundle id's vendor domain (the first two labels,
-     `com.google`). This drops casks that only quit another app, such as `wondershare-uniconverter`,
-     which quits `com.google.Chrome`.
+  2. Keep a cask only when it owns the id: it names the app's `.app` file (in its `app` artifact or an
+     `uninstall delete` path), or most of its ids share the bundle id's vendor domain (the first two
+     labels, `com.google`). This drops casks that only quit another app, such as
+     `wondershare-uniconverter`, which quits `com.google.Chrome`. The file name is needed because a
+     vendor can use two domains: `logi-options+` lists four `com.logi` and four `com.logitech` ids.
   3. Use the cask only when exactly one is left. Fetch its current version from
-     `/api/cask/{token}.json`, as today.
+     `/api/cask/{token}.json`. The cask is not verified again by artifact, because the index already
+     checked that it owns the id.
 
 A test run against the real catalog on one Mac gave no wrong matches. Five apps installed as casks
-matched their own cask. It also matched Superhuman Go to `grammarly-desktop` and logioptionsplus to
-`logi-options+`.
+matched their own cask. It also matched Superhuman Go to `grammarly-desktop`, logioptionsplus to
+`logi-options+`, and gave no cask for Safari.
 
 ### 2. Name a delisted App Store app
 
 An App Store app whose lookup returns no Mac version has lost its listing: it was delisted or replaced
-by a new app. The table shows "not in the Mac App Store". As with "not on Docker Hub", an item with a
+by a new app. The table shows "not in Mac App Store". As with "not on Docker Hub", an item with a
 known reason is not counted as unchecked. The label is set when results are classified, so a cached
 "not found" keeps it. A failed request is not cached and is not labeled.
 
@@ -77,6 +80,6 @@ footer uses: `Applications: 129 apps · 1 update · 7 unchecked`.
 - The index is not downloaded when every app matched by name.
 - A fresh index is not downloaded again within a day; a `304` keeps the stored index.
 - A catalog download failure leaves the app unchecked and logs a warning; the run goes on.
-- An App Store app with no Mac result is labeled "not in the Mac App Store", also from the cache; a
+- An App Store app with no Mac result is labeled "not in Mac App Store", also from the cache; a
   failed lookup is not labeled.
 - The checklist shows unchecked apps as "unchecked" and only errors as "failures".
