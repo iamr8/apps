@@ -181,6 +181,62 @@ public sealed class DockerImageScannerTests
     }
 
     [Test]
+    [Arguments(LocalDigest, "latest (8.10.1)")]
+    [Arguments("sha256:7777777777777777777777777777777777777777777777777777777777777777", null)]
+    public async Task CheckAsync_Outdated_LabelsTheInstalledVersionWhenItsTagHasTheLocalDigest(string candidateDigest, string? expected)
+    {
+        // Breaks if the version from the image is shown without proof that its tag still has the local digest.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/v2/repositories/library/redis/tags/latest", $$"""{ "name": "latest", "digest": "{{RemoteDigest}}" }""")
+            .WithJson("/v2/repositories/library/redis/tags/8.10.1", $$"""{ "name": "8.10.1", "digest": "{{candidateDigest}}" }""");
+        var runner = new FakeProcessRunner()
+            .WithSuccess(string.Empty, ConfigArgs("redis:latest"), """{"Env":["PATH=/usr/local/bin","REDIS_VERSION=8.10.1"],"Labels":null}""");
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "redis:latest", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(RemoteDigest);
+        await Assert.That(record.App.InstalledVersionLabel).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryOutdated_LabelsTheInstalledVersionWhenItsTagHasTheLocalDigest()
+    {
+        // Breaks if images on other registries skip the installed-version lookup.
+        var handler = new StubHttpMessageHandler()
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0", _ => Manifest(RemoteDigest))
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0.22", _ => Manifest(LocalDigest));
+        var runner = new FakeProcessRunner()
+            .WithSuccess(string.Empty, ConfigArgs("mcr.microsoft.com/dotnet/aspnet:8.0"), """{"Env":["DOTNET_VERSION=8.0.22","ASPNET_VERSION=8.0.22"]}""");
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "mcr.microsoft.com/dotnet/aspnet:8.0", localDigest: LocalDigest);
+
+        await Check(scanner, record);
+
+        await Assert.That(record.App.InstalledVersionLabel).IsEqualTo("8.0 (8.0.22)");
+    }
+
+    [Test]
+    [Arguments("latest", "PATH=/usr/bin|REDIS_VERSION=8.10.1", "", "8.10.1")]
+    [Arguments("16", "PG_MAJOR=16|PG_VERSION=16.11-1.pgdg13+1", "", "16.11")]
+    [Arguments("16-alpine", "PG_VERSION=16.11", "", "16.11-alpine")]
+    [Arguments("8.0", "DOTNET_SDK_VERSION=8.0.428|DOTNET_VERSION=8.0.22", "", "8.0.428,8.0.22")]
+    [Arguments("latest", "PATH=/usr/bin", "1.1.0", "1.1.0")]
+    [Arguments("24.04", "PATH=/usr/bin", "24.04", "")]
+    [Arguments("16", "PYTHON_VERSION=3.13.1", "", "")]
+    public async Task InstalledVersionCandidates_BuildsMoreSpecificTagsOfTheSameVariant(string current, string env, string label, string expected)
+    {
+        // Breaks if a version that cannot be this tag (3.13.1 for postgres:16) or the tag itself becomes a candidate.
+        var labels = label.Length > 0 ? new Dictionary<string, string> { ["org.opencontainers.image.version"] = label } : null;
+
+        var candidates = DockerImageScanner.InstalledVersionCandidates(current, env.Split('|'), labels);
+
+        await Assert.That(string.Join(',', candidates)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task CheckAsync_WhenRemoteDigestMatchesLocal_LeavesLatestUnset()
     {
         var handler = new StubHttpMessageHandler()
@@ -443,6 +499,8 @@ public sealed class DockerImageScannerTests
         new(runner ?? new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<DockerImageScanner>.Instance);
 
     // The scanner's docker path is null until IsAvailable runs, so the fake sees the bare arguments.
+    private static string ConfigArgs(string imageRef) => $"image inspect {imageRef} --format \"{{{{json .Config}}}}\"";
+
     private static string InspectArgs(string imageRef) => $"image inspect --platform linux/{Arch} {imageRef} --format {{{{.Descriptor.Digest}}}}";
 
     private static AppRecord ImageRecord(DockerImageScanner scanner, string imageRef, string localDigest)

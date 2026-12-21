@@ -49,6 +49,12 @@ public sealed record DiscoveredApp
     public string? LatestBuildNumber { get; set; }
 
     /// <summary>
+    /// Readable form of <see cref="InstalledVersion"/> for display, when it is a moving tag such as
+    /// <c>latest (8.10.1)</c>. The outdated check still compares <see cref="InstalledVersion"/>.
+    /// </summary>
+    public string? InstalledVersionLabel { get; set; }
+
+    /// <summary>
     /// Readable form of <see cref="LatestVersion"/> for display, when <see cref="LatestVersion"/> is a digest.
     /// The outdated check still compares <see cref="LatestVersion"/>.
     /// </summary>
