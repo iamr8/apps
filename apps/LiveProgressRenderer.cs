@@ -1066,7 +1066,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     /// <summary>Returns whether <see cref="BuildVersionText"/> shows the versions in <paramref name="versionW"/> columns without cutting them.</summary>
     private static bool VersionFits(AppRecord record, int versionW, bool outdated)
     {
-        var installed = (record.App.InstalledVersion ?? Dash).Trim().Split(',')[0];
+        var installed = (record.App.InstalledVersionLabel ?? record.App.InstalledVersion ?? Dash).Trim().Split(',')[0];
         if (record.CheckFailed || !outdated)
         {
             return installed.Length <= versionW;
@@ -1079,7 +1079,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
 
     private static string BuildVersionText(AppRecord record, int versionW, bool outdated)
     {
-        var installed = (record.App.InstalledVersion ?? Dash).Trim().Split(',')[0];
+        var installed = (record.App.InstalledVersionLabel ?? record.App.InstalledVersion ?? Dash).Trim().Split(',')[0];
 
         if (record.CheckFailed)
         {

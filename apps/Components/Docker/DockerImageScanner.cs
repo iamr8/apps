@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
@@ -27,6 +29,8 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
         "application/vnd.oci.image.manifest.v1+json",
         "application/vnd.docker.distribution.manifest.v2+json",
     ];
+
+    private const int MaxRegistryCandidates = 3;
 
     private static readonly string PreferredArch =
         RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
@@ -193,6 +197,17 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             }
 
             ApplyRemoteDigest(record, remoteDigest);
+            var platformDigest = tagInfo?.Images?
+                .FirstOrDefault(img =>
+                    string.Equals(img.Os, "linux", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(img.Architecture, PreferredArch, StringComparison.OrdinalIgnoreCase))
+                ?.Digest;
+            if (record.App.LatestVersion is not null
+                && await IsSameImageForThisPlatformAsync(record, platformDigest, cancellationToken).ConfigureAwait(false))
+            {
+                record.App.LatestVersion = null;
+            }
+
             if (record.App.LatestVersion is not null)
             {
                 await LabelLatestTagAsync(
@@ -201,6 +216,11 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
                     $"{ns}/{repo}",
                     tag,
                     remoteDigest,
+                    cancellationToken).ConfigureAwait(false);
+                await LabelInstalledVersionAsync(
+                    record,
+                    tag,
+                    candidate => FetchHubTagDigestAsync(client, $"{ns}/{repo}", candidate, cancellationToken),
                     cancellationToken).ConfigureAwait(false);
             }
 
@@ -273,11 +293,13 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             using var client = httpClientFactory.CreateClient("oci-registry");
             var manifestUri = new Uri($"https://{host}/v2/{path}/manifests/{tag}");
 
-            var response = await HeadManifestAsync(client, manifestUri, token: null, cancellationToken).ConfigureAwait(false);
+            string? token = null;
+            var response = await HeadManifestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Unauthorized
                 && BuildTokenUri(response.Headers.WwwAuthenticate.FirstOrDefault(h => h.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase))?.Parameter, path) is { } tokenUri
-                && await FetchAnonymousTokenAsync(client, tokenUri, cancellationToken).ConfigureAwait(false) is { } token)
+                && await FetchAnonymousTokenAsync(client, tokenUri, cancellationToken).ConfigureAwait(false) is { } anonymousToken)
             {
+                token = anonymousToken;
                 response.Dispose();
                 response = await HeadManifestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false);
             }
@@ -296,6 +318,31 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
                 if (response.Headers.TryGetValues("Docker-Content-Digest", out var digests) && digests.FirstOrDefault() is { Length: > 0 } remoteDigest)
                 {
                     ApplyRemoteDigest(record, remoteDigest);
+                    if (record.App.LatestVersion is not null
+                        && await IsSameImageForThisPlatformAsync(
+                            record,
+                            await FetchPlatformDigestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false),
+                            cancellationToken).ConfigureAwait(false))
+                    {
+                        record.App.LatestVersion = null;
+                    }
+
+                    if (record.App.LatestVersion is not null)
+                    {
+                        await LabelRegistryTagAsync(
+                            client,
+                            record,
+                            $"https://{host}/v2/{path}",
+                            tag,
+                            token,
+                            remoteDigest,
+                            cancellationToken).ConfigureAwait(false);
+                        await LabelInstalledVersionAsync(
+                            record,
+                            tag,
+                            candidate => FetchRegistryTagDigestAsync(client, new Uri($"https://{host}/v2/{path}/manifests/{candidate}"), token, cancellationToken),
+                            cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -306,6 +353,185 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
             logger.LogWarning(ex, "Failed to fetch digest update for {Image}", record.App.UpdateInfo);
             record.CheckFailed = true;
             await writer.WriteAsync((record, true), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Labels a moving tag with the version the local image holds, such as <c>latest (8.10.1)</c>. Takes the
+    /// version from the image's <c>*_VERSION</c> environment variables or its OCI version label, and shows it
+    /// only when the registry tag of that version still has the local digest.
+    /// </summary>
+    /// <remarks>
+    /// The image metadata alone is not proof: a base image can pass on its own version variable or label.
+    /// The label is only for display, so a failure here does not fail the check.
+    /// </remarks>
+    private async Task LabelInstalledVersionAsync(
+        AppRecord record,
+        string tag,
+        Func<string, Task<string?>> fetchTagDigest,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await runner
+                .RunAsync(_executablePath!, $"image inspect {record.App.UpdateInfo} --format \"{{{{json .Config}}}}\"", cancellationToken)
+                .ConfigureAwait(false);
+            if (!result.Success)
+            {
+                return;
+            }
+
+            var config = JsonSerializer.Deserialize(result.StandardOutput, DockerJsonContext.Default.DockerImageConfig);
+            foreach (var candidate in InstalledVersionCandidates(tag, config?.Env ?? [], config?.Labels).Take(MaxRegistryCandidates))
+            {
+                if (string.Equals(await fetchTagDigest(candidate).ConfigureAwait(false), record.App.Digest, StringComparison.Ordinal))
+                {
+                    record.App.InstalledVersionLabel = $"{tag} ({candidate})";
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Failed to find the installed version of {Image}", record.App.UpdateInfo);
+        }
+    }
+
+    private static async Task<string?> FetchHubTagDigestAsync(HttpClient client, string repoPath, string tag, CancellationToken cancellationToken)
+    {
+        using var response = await client.GetAsync($"/v2/repositories/{repoPath}/tags/{tag}", cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var info = await response.Content.ReadFromJsonAsync(DockerJsonContext.Default.DockerTagInfo, cancellationToken).ConfigureAwait(false);
+        return info?.Digest;
+    }
+
+    private static async Task<string?> FetchRegistryTagDigestAsync(HttpClient client, Uri manifestUri, string? token, CancellationToken cancellationToken)
+    {
+        using var response = await HeadManifestAsync(client, manifestUri, token, cancellationToken).ConfigureAwait(false);
+        return response.IsSuccessStatusCode && response.Headers.TryGetValues("Docker-Content-Digest", out var digests)
+            ? digests.FirstOrDefault()
+            : null;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the local image for this CPU is the same as the remote one,
+    /// even though the multi-arch index digest changed.
+    /// </summary>
+    /// <remarks>
+    /// A registry can push a new index (for example with new attestations) around unchanged images, which
+    /// would show as an update. Docker's classic image store keeps only the index digest, so it reads no
+    /// platform digest and the index comparison stands.
+    /// </remarks>
+    private async Task<bool> IsSameImageForThisPlatformAsync(AppRecord record, string? remotePlatformDigest, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(remotePlatformDigest))
+        {
+            return false;
+        }
+
+        var result = await runner
+            .RunAsync(_executablePath!, $"image inspect --platform linux/{PreferredArch} {record.App.UpdateInfo} --format {{{{.Descriptor.Digest}}}}", cancellationToken)
+            .ConfigureAwait(false);
+        return result.Success && string.Equals(result.StandardOutput.Trim(), remotePlatformDigest, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Reads the multi-arch index behind <paramref name="manifestUri"/> and returns the digest of the Linux
+    /// image for this CPU, or <see langword="null"/> when the tag has no index or the request fails.
+    /// </summary>
+    private async Task<string?> FetchPlatformDigestAsync(HttpClient client, Uri manifestUri, string? token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, manifestUri);
+            foreach (var mediaType in ManifestMediaTypes)
+            {
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(mediaType));
+            }
+
+            if (token is not null)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var index = await response.Content
+                .ReadFromJsonAsync(DockerJsonContext.Default.OciIndex, cancellationToken)
+                .ConfigureAwait(false);
+            return index?.Manifests?
+                .FirstOrDefault(m =>
+                    string.Equals(m.Platform?.Os, "linux", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(m.Platform?.Architecture, PreferredArch, StringComparison.OrdinalIgnoreCase))
+                ?.Digest;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Failed to read the image index at {Uri}", manifestUri);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Labels the new digest with the newest more specific tag of the same variant that has it, such as
+    /// <c>8.0.34</c> for <c>8.0</c>. Reads the registry's tag list, then compares the digests of the
+    /// first <see cref="MaxRegistryCandidates"/> candidates. Keeps the digest when none matches.
+    /// </summary>
+    /// <remarks>
+    /// The tag list has names only, so each candidate costs one HEAD request. The label is only for display,
+    /// so a failure here does not fail the check.
+    /// </remarks>
+    private async Task LabelRegistryTagAsync(
+        HttpClient client,
+        AppRecord record,
+        string repoUri,
+        string tag,
+        string? token,
+        string remoteDigest,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Registries page the list (GitHub's at 100 tags) unless asked for more.
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri($"{repoUri}/tags/list?n=10000"));
+            if (token is not null)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogDebug("Registry answered {Status} for the tags of {Repo}", (int)response.StatusCode, repoUri);
+                return;
+            }
+
+            var list = await response.Content
+                .ReadFromJsonAsync(DockerJsonContext.Default.RegistryTagList, cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var candidate in RankCandidateTags(tag, list?.Tags ?? []).Take(MaxRegistryCandidates))
+            {
+                using var head = await HeadManifestAsync(client, new Uri($"{repoUri}/manifests/{candidate}"), token, cancellationToken).ConfigureAwait(false);
+                if (head.IsSuccessStatusCode
+                    && head.Headers.TryGetValues("Docker-Content-Digest", out var digests)
+                    && string.Equals(digests.FirstOrDefault(), remoteDigest, StringComparison.Ordinal))
+                {
+                    record.App.LatestVersionLabel = candidate;
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(ex, "Failed to read the tags of {Repo}", repoUri);
         }
     }
 
@@ -476,27 +702,23 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
     /// </summary>
     internal static string? PickReadableTag(string currentTag, IEnumerable<string> matchingTags)
     {
-        var (version, variant) = SplitTag(currentTag);
-        if (version.Length == 0)
+        var tags = matchingTags.ToArray();
+        return RankCandidateTags(currentTag, tags).FirstOrDefault()
+            ?? tags.Where(t => t != currentTag).MaxBy(t => t.Length);
+    }
+
+    /// <summary>
+    /// Returns the tags that are a more specific version of the same variant as <paramref name="currentTag"/>,
+    /// newest version first: <c>8.0</c> → <c>8.0.34</c>, <c>16-alpine</c> → <c>16.10-alpine</c>,
+    /// <c>latest</c> → <c>1.2.0</c>. Other variants and pre-releases (<c>1.2.0-rc2</c>) are left out.
+    /// </summary>
+    internal static string[] RankCandidateTags(string currentTag, IEnumerable<string> tags)
+    {
+        var (version, variant) = SplitCurrentTag(currentTag);
+
+        var candidates = new List<(string Tag, long[] Version)>();
+        foreach (var tag in tags)
         {
-            variant = currentTag == "latest" ? "" : "-" + currentTag;
-        }
-
-        string? best = null;
-        var bestParts = 0;
-        string? longest = null;
-        foreach (var tag in matchingTags)
-        {
-            if (tag == currentTag)
-            {
-                continue;
-            }
-
-            if (longest is null || tag.Length > longest.Length)
-            {
-                longest = tag;
-            }
-
             var (tagVersion, tagVariant) = SplitTag(tag);
             if (tagVersion.Length == 0
                 || tagVariant != variant
@@ -505,15 +727,39 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
                 continue;
             }
 
-            var parts = tagVersion.Count(c => c == '.') + 1;
-            if (parts > bestParts)
-            {
-                best = tag;
-                bestParts = parts;
-            }
+            candidates.Add((tag, ParseVersionParts(tagVersion)));
         }
 
-        return best ?? longest;
+        candidates.Sort((a, b) => CompareVersionParts(b.Version, a.Version));
+        return candidates.Select(c => c.Tag).ToArray();
+    }
+
+    /// <summary>
+    /// Builds the tags the local image may also have, from its <c>*_VERSION</c> environment variables and its
+    /// <c>org.opencontainers.image.version</c> label: <c>REDIS_VERSION=8.10.1</c> gives <c>8.10.1</c> for
+    /// <c>latest</c>, and <c>PG_VERSION=16.11</c> gives <c>16.11-alpine</c> for <c>16-alpine</c>. Keeps only
+    /// more specific versions of the same variant, in the order found.
+    /// </summary>
+    internal static string[] InstalledVersionCandidates(string currentTag, IEnumerable<string> env, IReadOnlyDictionary<string, string>? labels)
+    {
+        var variant = SplitCurrentTag(currentTag).Variant;
+        var values = env
+            .Select(e => e.Split('=', 2))
+            .Where(kv => kv.Length == 2 && kv[0].EndsWith("_VERSION", StringComparison.Ordinal))
+            .Select(kv => kv[1]);
+        if (labels is not null && labels.TryGetValue("org.opencontainers.image.version", out var label))
+        {
+            values = values.Append(label);
+        }
+
+        var candidates = values
+            .Select(v => TagVersionRegex().Match(v).Value)
+            .Where(v => v.Length > 0)
+            .Select(v => v + variant)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var allowed = RankCandidateTags(currentTag, candidates).ToHashSet(StringComparer.Ordinal);
+        return candidates.Where(allowed.Contains).ToArray();
     }
 
     internal static bool HasRegistryHost(string repo)
@@ -555,6 +801,33 @@ public sealed partial class DockerImageScanner(IProcessRunner runner, IHttpClien
         ns = possibleHost;
         repo = imageNoTag[(slashIdx + 1)..];
         return !string.IsNullOrWhiteSpace(ns) && !string.IsNullOrWhiteSpace(repo);
+    }
+
+    private static long[] ParseVersionParts(string version) =>
+        version.Split('.').Select(p => long.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : long.MaxValue).ToArray();
+
+    /// <summary>Compares versions part by part; when one is a prefix of the other, the longer one is newer.</summary>
+    private static int CompareVersionParts(long[] a, long[] b)
+    {
+        for (var i = 0; i < Math.Min(a.Length, b.Length); i++)
+        {
+            if (a[i] != b[i])
+            {
+                return a[i].CompareTo(b[i]);
+            }
+        }
+
+        return a.Length.CompareTo(b.Length);
+    }
+
+    /// <summary>
+    /// Splits the tag being checked like <see cref="SplitTag"/>. A tag with no version is a variant of its own
+    /// (<c>alpine</c> → <c>-alpine</c>), except <c>latest</c>, which matches plain version tags.
+    /// </summary>
+    private static (string Version, string Variant) SplitCurrentTag(string tag)
+    {
+        var (version, variant) = SplitTag(tag);
+        return version.Length > 0 ? (version, variant) : ("", tag == "latest" ? "" : "-" + tag);
     }
 
     /// <summary>Splits a tag into its leading version (<c>16.16</c>) and the variant after it (<c>-alpine</c>).</summary>
@@ -599,6 +872,48 @@ internal sealed class DockerTagPage
     public DockerTagInfo[]? Results { get; init; }
 }
 
+/// <summary>The part of a local image's config that names its version.</summary>
+internal sealed class DockerImageConfig
+{
+    [JsonPropertyName("Env")]
+    public string[]? Env { get; init; }
+
+    [JsonPropertyName("Labels")]
+    public Dictionary<string, string>? Labels { get; init; }
+}
+
+/// <summary>An OCI image index (multi-arch manifest list): one image manifest per platform.</summary>
+internal sealed class OciIndex
+{
+    [JsonPropertyName("manifests")]
+    public OciDescriptor[]? Manifests { get; init; }
+}
+
+internal sealed class OciDescriptor
+{
+    [JsonPropertyName("digest")]
+    public string? Digest { get; init; }
+
+    [JsonPropertyName("platform")]
+    public OciPlatform? Platform { get; init; }
+}
+
+internal sealed class OciPlatform
+{
+    [JsonPropertyName("os")]
+    public string? Os { get; init; }
+
+    [JsonPropertyName("architecture")]
+    public string? Architecture { get; init; }
+}
+
+/// <summary>A registry's tag list for one repository.</summary>
+internal sealed class RegistryTagList
+{
+    [JsonPropertyName("tags")]
+    public string[]? Tags { get; init; }
+}
+
 /// <summary>An anonymous registry token. Registries name the field <c>token</c> or <c>access_token</c>.</summary>
 internal sealed class RegistryToken
 {
@@ -611,5 +926,8 @@ internal sealed class RegistryToken
 
 [JsonSerializable(typeof(DockerTagInfo))]
 [JsonSerializable(typeof(DockerTagPage))]
+[JsonSerializable(typeof(RegistryTagList))]
+[JsonSerializable(typeof(OciIndex))]
+[JsonSerializable(typeof(DockerImageConfig))]
 [JsonSerializable(typeof(RegistryToken))]
 internal sealed partial class DockerJsonContext : JsonSerializerContext;

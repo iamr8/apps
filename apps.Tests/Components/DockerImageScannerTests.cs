@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 
 using apps.Components.Docker;
 using apps.Tests.Fakes;
@@ -16,6 +17,9 @@ public sealed class DockerImageScannerTests
 {
     private const string LocalDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     private const string RemoteDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    private const string PlatformDigest = "sha256:4444444444444444444444444444444444444444444444444444444444444444";
+
+    private static readonly string Arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "amd64";
 
     [Test]
     [Arguments("nginx", "library", "nginx", "latest")]
@@ -115,6 +119,121 @@ public sealed class DockerImageScannerTests
         var tag = DockerImageScanner.PickReadableTag(current, matching.Split(','));
 
         await Assert.That(tag).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(PlatformDigest, false)]
+    [Arguments("sha256:5555555555555555555555555555555555555555555555555555555555555555", true)]
+    public async Task CheckAsync_IndexChanged_ComparesTheImageForThisPlatform(string localPlatformDigest, bool expectUpdate)
+    {
+        // Breaks if a new multi-arch index alone (same image for this CPU, as with ubuntu:24.04) counts as an update.
+        var handler = new StubHttpMessageHandler()
+            .WithJson(
+                "/v2/repositories/library/ubuntu/tags/24.04",
+                $$"""
+                  {
+                    "name": "24.04",
+                    "digest": "{{RemoteDigest}}",
+                    "images": [
+                      { "os": "linux", "architecture": "amd64", "digest": "{{PlatformDigest}}" },
+                      { "os": "linux", "architecture": "arm64", "digest": "{{PlatformDigest}}" }
+                    ]
+                  }
+                  """);
+        var runner = new FakeProcessRunner().WithSuccess(string.Empty, InspectArgs("ubuntu:24.04"), localPlatformDigest + "\n");
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "ubuntu:24.04", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(expectUpdate ? RemoteDigest : null);
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryIndexChangedButImageSame_ReportsNoUpdate()
+    {
+        // Breaks if an image on another registry skips the per-platform comparison.
+        var handler = new StubHttpMessageHandler()
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0", request => request.Method == HttpMethod.Head
+                ? Manifest(RemoteDigest)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""
+                          {
+                            "manifests": [
+                              { "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666", "platform": { "os": "linux", "architecture": "arm" } },
+                              { "digest": "{{PlatformDigest}}", "platform": { "os": "linux", "architecture": "{{Arch}}" } }
+                            ]
+                          }
+                          """),
+                });
+        var runner = new FakeProcessRunner().WithSuccess(string.Empty, InspectArgs("mcr.microsoft.com/dotnet/aspnet:8.0"), PlatformDigest);
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "mcr.microsoft.com/dotnet/aspnet:8.0", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.CheckFailed).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsNull();
+    }
+
+    [Test]
+    [Arguments(LocalDigest, "latest (8.10.1)")]
+    [Arguments("sha256:7777777777777777777777777777777777777777777777777777777777777777", null)]
+    public async Task CheckAsync_Outdated_LabelsTheInstalledVersionWhenItsTagHasTheLocalDigest(string candidateDigest, string? expected)
+    {
+        // Breaks if the version from the image is shown without proof that its tag still has the local digest.
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/v2/repositories/library/redis/tags/latest", $$"""{ "name": "latest", "digest": "{{RemoteDigest}}" }""")
+            .WithJson("/v2/repositories/library/redis/tags/8.10.1", $$"""{ "name": "8.10.1", "digest": "{{candidateDigest}}" }""");
+        var runner = new FakeProcessRunner()
+            .WithSuccess(string.Empty, ConfigArgs("redis:latest"), """{"Env":["PATH=/usr/local/bin","REDIS_VERSION=8.10.1"],"Labels":null}""");
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "redis:latest", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(RemoteDigest);
+        await Assert.That(record.App.InstalledVersionLabel).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task CheckAsync_RegistryOutdated_LabelsTheInstalledVersionWhenItsTagHasTheLocalDigest()
+    {
+        // Breaks if images on other registries skip the installed-version lookup.
+        var handler = new StubHttpMessageHandler()
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0", _ => Manifest(RemoteDigest))
+            .WithResponder("/v2/dotnet/aspnet/manifests/8.0.22", _ => Manifest(LocalDigest));
+        var runner = new FakeProcessRunner()
+            .WithSuccess(string.Empty, ConfigArgs("mcr.microsoft.com/dotnet/aspnet:8.0"), """{"Env":["DOTNET_VERSION=8.0.22","ASPNET_VERSION=8.0.22"]}""");
+        var scanner = CreateScanner(handler, runner);
+        var record = ImageRecord(scanner, imageRef: "mcr.microsoft.com/dotnet/aspnet:8.0", localDigest: LocalDigest);
+
+        await Check(scanner, record);
+
+        await Assert.That(record.App.InstalledVersionLabel).IsEqualTo("8.0 (8.0.22)");
+    }
+
+    [Test]
+    [Arguments("latest", "PATH=/usr/bin|REDIS_VERSION=8.10.1", "", "8.10.1")]
+    [Arguments("16", "PG_MAJOR=16|PG_VERSION=16.11-1.pgdg13+1", "", "16.11")]
+    [Arguments("16-alpine", "PG_VERSION=16.11", "", "16.11-alpine")]
+    [Arguments("8.0", "DOTNET_SDK_VERSION=8.0.428|DOTNET_VERSION=8.0.22", "", "8.0.428,8.0.22")]
+    [Arguments("latest", "PATH=/usr/bin", "1.1.0", "1.1.0")]
+    [Arguments("24.04", "PATH=/usr/bin", "24.04", "")]
+    [Arguments("16", "PYTHON_VERSION=3.13.1", "", "")]
+    public async Task InstalledVersionCandidates_BuildsMoreSpecificTagsOfTheSameVariant(string current, string env, string label, string expected)
+    {
+        // Breaks if a version that cannot be this tag (3.13.1 for postgres:16) or the tag itself becomes a candidate.
+        var labels = label.Length > 0 ? new Dictionary<string, string> { ["org.opencontainers.image.version"] = label } : null;
+
+        var candidates = DockerImageScanner.InstalledVersionCandidates(current, env.Split('|'), labels);
+
+        await Assert.That(string.Join(',', candidates)).IsEqualTo(expected);
     }
 
     [Test]
@@ -290,6 +409,42 @@ public sealed class DockerImageScannerTests
     }
 
     [Test]
+    public async Task CheckAsync_RegistryDigestDiffers_LabelsLatestWithTheMatchingTag()
+    {
+        // Breaks if the tag list or the candidate HEADs skip the anonymous token, or a tag with another digest is shown.
+        const string OtherDigest = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+        var handler = new StubHttpMessageHandler()
+            .WithJson("/token", """{ "token": "anon-token" }""")
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/latest", request => Authorized(request, () => Manifest(RemoteDigest)))
+            .WithResponder("/v2/pgedge/postgres-mcp/tags/list", request => Authorized(request, () => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{ "tags": ["1.1.0", "1.2.0-rc2", "1.3.0", "1.2.0", "sha-afc2928", "latest"] }"""),
+            }))
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/1.3.0", request => Authorized(request, () => Manifest(OtherDigest)))
+            .WithResponder("/v2/pgedge/postgres-mcp/manifests/1.2.0", request => Authorized(request, () => Manifest(RemoteDigest)));
+        var scanner = CreateScanner(handler);
+        var record = ImageRecord(scanner, imageRef: "ghcr.io/pgedge/postgres-mcp:latest", localDigest: LocalDigest);
+
+        var results = await Check(scanner, record);
+
+        await Assert.That(results[0].Error).IsFalse();
+        await Assert.That(record.App.LatestVersion).IsEqualTo(RemoteDigest);
+        await Assert.That(record.App.LatestVersionLabel).IsEqualTo("1.2.0");
+    }
+
+    [Test]
+    [Arguments("8.0", "8.0,8.0.33,8.0-bookworm-slim,8.0.34,8.0.34-bookworm-slim,10.0.1", "8.0.34,8.0.33")]
+    [Arguments("latest", "latest,1.1,1.2.0,1.2,1.2.0-rc2,sha-11ab734", "1.2.0,1.2,1.1")]
+    [Arguments("16-alpine", "16-alpine,16.9-alpine,16.10-alpine,16.10", "16.10-alpine,16.9-alpine")]
+    public async Task RankCandidateTags_OrdersMoreSpecificVersionsOfTheSameVariantNewestFirst(string current, string tags, string expected)
+    {
+        // Breaks if versions sort as text (16.9 before 16.10), or another variant or a pre-release is a candidate.
+        var ranked = DockerImageScanner.RankCandidateTags(current, tags.Split(','));
+
+        await Assert.That(string.Join(',', ranked)).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task CheckAsync_RegistryNeedsLogin_MarksUncheckedWithoutError()
     {
         // Breaks if a private image (401 even with an anonymous token) is reported as an error or as current.
@@ -329,6 +484,9 @@ public sealed class DockerImageScannerTests
         return response;
     }
 
+    private static HttpResponseMessage Authorized(HttpRequestMessage request, Func<HttpResponseMessage> respond) =>
+        request.Headers.Authorization?.ToString() == "Bearer anon-token" ? respond() : Challenge("https://ghcr.io/token");
+
     private static HttpResponseMessage Challenge(string realm)
     {
         var host = new Uri(realm).Host;
@@ -337,8 +495,13 @@ public sealed class DockerImageScannerTests
         return response;
     }
 
-    private static DockerImageScanner CreateScanner(StubHttpMessageHandler handler) =>
-        new(new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<DockerImageScanner>.Instance);
+    private static DockerImageScanner CreateScanner(StubHttpMessageHandler handler, FakeProcessRunner? runner = null) =>
+        new(runner ?? new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<DockerImageScanner>.Instance);
+
+    // The scanner's docker path is null until IsAvailable runs, so the fake sees the bare arguments.
+    private static string ConfigArgs(string imageRef) => $"image inspect {imageRef} --format \"{{{{json .Config}}}}\"";
+
+    private static string InspectArgs(string imageRef) => $"image inspect --platform linux/{Arch} {imageRef} --format {{{{.Descriptor.Digest}}}}";
 
     private static AppRecord ImageRecord(DockerImageScanner scanner, string imageRef, string localDigest)
     {
