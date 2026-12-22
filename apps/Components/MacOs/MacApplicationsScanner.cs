@@ -67,7 +67,7 @@ public sealed partial class MacApplicationsScanner(
     }
 
     /// <summary>The curl config that limits Homebrew's downloads. Settable in tests to isolate the file.</summary>
-    internal string BrewCurlConfigPath { get; init; } = Path.Combine(
+    internal string BrewCurlConfigPath { get; init; } = Path.Join(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".local", "share", "apps", "brew-curlrc");
 
