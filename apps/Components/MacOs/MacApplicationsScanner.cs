@@ -49,6 +49,9 @@ public sealed partial class MacApplicationsScanner(
     /// </summary>
     internal Lazy<string[]> CaskTokenNames { get; init; } = new(LoadCaskTokenNames);
 
+    /// <summary>Finds the cask of an app that no name-derived token leads to. Settable in tests to isolate its file.</summary>
+    internal CaskBundleIndex CaskIndex { get; init; } = new(httpClientFactory, CaskBundleIndex.DefaultPath, TimeProvider.System, logger);
+
     /// <summary>The Homebrew executable found by <see cref="IsAvailable"/>. Settable in tests to skip the filesystem probe.</summary>
     internal string? BrewExecutablePath
     {
@@ -122,8 +125,8 @@ public sealed partial class MacApplicationsScanner(
     /// <remarks>
     /// An app checked through a sub-app (its Homebrew cask) is resolved. A failed lookup that keeps its
     /// normal look (<see cref="AppRecord.SkipCache"/>) is left alone, as is a PWA, which has no update source
-    /// of its own. An App Store app is never managed by something else:
-    /// the App Store updates it, even when the lookup found nothing.
+    /// of its own. An App Store app is never managed by something else: the App Store updates it. When the
+    /// lookup found no Mac version, its listing is gone (delisted or replaced by a new app), so it is labeled.
     /// </remarks>
     public void ClassifyResult(AppRecord record, bool error)
     {
@@ -137,7 +140,14 @@ public sealed partial class MacApplicationsScanner(
             return;
         }
 
-        record.ManagedBy = app.Attribute.HasFlag(AppAttribute.AppStoreApp) ? null : ResolveManagedBy(app.BundleId, app.Path);
+        if (app.Attribute.HasFlag(AppAttribute.AppStoreApp))
+        {
+            record.NoSourceReason = "not in Mac App Store";
+            logger.LogDebug("No Mac App Store listing for {AppName}", app.Name);
+            return;
+        }
+
+        record.ManagedBy = ResolveManagedBy(app.BundleId, app.Path);
         record.CheckFailed = record.ManagedBy is null;
         logger.LogDebug("No update source for {AppName}; managed by: {ManagedBy}", app.Name, record.ManagedBy ?? "unknown, marked unchecked");
     }
@@ -1004,7 +1014,41 @@ public sealed partial class MacApplicationsScanner(
             }
         }
 
-        return null;
+        // A renamed app (Superhuman Go, installed by grammarly-desktop) gives no usable token, but its cask lists
+        // the bundle id. The index already checked that the cask owns the id, so the cask is not verified again.
+        if (record.App.BundleId is not { Length: > 0 } bundleId || record.App.Path is not { Length: > 0 } appPath)
+        {
+            return null;
+        }
+
+        var indexed = await CaskIndex.FindCaskAsync(bundleId, Path.GetFileName(appPath.TrimEnd('/')), cancellationToken).ConfigureAwait(false);
+        return indexed is null ? null : await TryGetCaskVersionAsync(client, indexed, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Fetches the version and description of the cask <paramref name="token"/>. Returns <c>null</c> on a 404 or
+    /// a parse error, and throws on any other failed request.
+    /// </summary>
+    private async Task<(string LatestVersion, string? Description)?> TryGetCaskVersionAsync(HttpClient client, string token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await client.GetAsync($"/api/cask/{token}.json", cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            var cask = await JsonSerializer.DeserializeAsync(stream, MacOsApplicationsJsonContext.Default.BrewCaskApiResponse, cancellationToken).ConfigureAwait(false);
+            return cask?.Version is { Length: > 0 } version ? (version, cask.Description) : null;
+        }
+        catch (JsonException ex)
+        {
+            logger.LogDebug(ex, "Failed to parse cask '{Token}' from Homebrew API", token);
+            return null;
+        }
     }
 
     /// <summary>

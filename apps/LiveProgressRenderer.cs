@@ -190,8 +190,8 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         }
     }
 
-    /// <summary>Updates one scanner's completed check, update, and failure counts.</summary>
-    public void RenderCheckProgress(string scannerName, bool updateAvailable, bool failed)
+    /// <summary>Updates one scanner's completed check, update, unchecked, and failure counts.</summary>
+    public void RenderCheckProgress(string scannerName, bool updateAvailable, bool failed, bool isUnchecked = false)
     {
         lock (_lock)
         {
@@ -203,6 +203,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             row.Checked++;
             row.Updates += updateAvailable ? 1 : 0;
             row.Failures += failed ? 1 : 0;
+            row.Unchecked += isUnchecked ? 1 : 0;
             if (row.Checked >= row.CheckTotal)
             {
                 row.State = row.ScanFailed || row.Failures > 0
@@ -533,7 +534,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         }
     }
 
-    private string[] BuildChecklistLines(int width)
+    internal string[] BuildChecklistLines(int width)
     {
         var elapsed = _checklistStopwatch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture);
         var heading = $"{_checklistHeading} [{elapsed}s]";
@@ -587,10 +588,12 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             return $": {count} · scan failed";
         }
 
-        if (row.Failures > 0)
+        if (row.Failures > 0 || row.Unchecked > 0)
         {
             var updates = row.Updates > 0 ? $" · {FormatCount(row.Updates, "update")}" : "";
-            return $": {count}{updates} · {FormatCount(row.Failures, "failure")}";
+            var @unchecked = row.Unchecked > 0 ? $" · {row.Unchecked} unchecked" : "";
+            var failures = row.Failures > 0 ? $" · {FormatCount(row.Failures, "failure")}" : "";
+            return $": {count}{updates}{@unchecked}{failures}";
         }
 
         if (row.CheckTotal == 0)
@@ -1188,6 +1191,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         public int Checked { get; set; }
         public int Updates { get; set; }
         public int Failures { get; set; }
+        public int Unchecked { get; set; }
         public bool CheckStarted { get; set; }
         public bool ScanFailed { get; set; }
     }
