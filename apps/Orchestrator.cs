@@ -108,6 +108,7 @@ public sealed class Orchestrator(
             errors: errors,
             @unchecked: totalUnchecked,
             elapsed: pipelineStopwatch.Elapsed);
+        renderer.RenderNotices();
 
         return errors > 0 ? 1 : 0;
     }

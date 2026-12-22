@@ -913,6 +913,78 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    [Arguments(1, true)]
+    [Arguments(25, false)]
+    [Arguments(null, false)]
+    public async Task RefreshBrewApiCacheIfStaleAsync_LimitsDownloadOnlyWhenRecentDataExists(int? ageHours, bool limited)
+    {
+        // Breaks if a slow server can hold the scan while recent data exists, or if the limit also applies to
+        // missing or day-old data, which would then never refresh on a slow connection.
+        var dir = CreateTempDir();
+        try
+        {
+            var now = new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero);
+            if (ageHours is { } age)
+            {
+                var file = Path.Combine(dir, "packages.jws.json");
+                await File.WriteAllTextAsync(file, "{}");
+                File.SetLastWriteTimeUtc(file, now.UtcDateTime.AddHours(-age));
+            }
+
+            var runner = new FakeProcessRunner().WithSuccess("/opt/homebrew/bin/brew", "update --quiet", string.Empty);
+            var scanner = CreateScanner(new StubHttpMessageHandler(), runner);
+
+            await scanner.RefreshBrewApiCacheIfStaleAsync("/opt/homebrew/bin/brew", dir, now, TimeSpan.FromSeconds(450), CancellationToken.None);
+
+            await Assert.That(runner.Invocations.Count).IsEqualTo(1);
+            await Assert.That(runner.LastEnvironment.ContainsKey("HOMEBREW_CURLRC")).IsEqualTo(limited);
+            if (limited)
+            {
+                await Assert.That(await File.ReadAllTextAsync(runner.LastEnvironment["HOMEBREW_CURLRC"])).IsEqualTo("max-time = 8\n");
+                await Assert.That(runner.LastEnvironment["HOMEBREW_CURL_RETRIES"]).IsEqualTo("0");
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Test]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    public async Task RefreshBrewApiCacheIfStaleAsync_FailedRefresh_SetsNoticeOnlyWhenDataIsStillOld(bool downloaded, bool notice)
+    {
+        // Breaks if old data is used without telling the user, or if a failure after a good download is reported as old data.
+        var dir = CreateTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "packages.jws.json");
+            await File.WriteAllTextAsync(file, "{}");
+            var now = new DateTimeOffset(2026, 1, 3, 12, 0, 0, TimeSpan.Zero);
+            File.SetLastWriteTimeUtc(file, now.UtcDateTime.AddHours(-1));
+
+            var runner = new FakeProcessRunner().WithFailure("/opt/homebrew/bin/brew", "update --quiet", "Failed to download");
+            runner.OnRun = () =>
+            {
+                if (downloaded)
+                {
+                    File.SetLastWriteTimeUtc(file, now.UtcDateTime);
+                }
+            };
+            var scanner = CreateScanner(new StubHttpMessageHandler(), runner);
+
+            await scanner.RefreshBrewApiCacheIfStaleAsync("/opt/homebrew/bin/brew", dir, now, TimeSpan.FromSeconds(450), CancellationToken.None);
+
+            await Assert.That(scanner.Notice is not null).IsEqualTo(notice);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Test]
     public async Task RefreshBrewApiCacheIfStaleAsync_FreshCache_SkipsBrewUpdate()
     {
         var dir = CreateTempDir();
@@ -1173,6 +1245,7 @@ public sealed class MacApplicationsScannerTests
             new StubHttpClientFactory(handler),
             NullLogger<MacApplicationsScanner>.Instance)
         {
+            BrewCurlConfigPath = Path.Combine(Path.GetTempPath(), $"apps-brew-curlrc-{Guid.NewGuid():N}"),
             CaskTokenNames = new Lazy<string[]>(() => caskTokenNames ?? []),
             CaskIndex = new CaskBundleIndex(
                 new StubHttpClientFactory(handler),
@@ -1268,6 +1341,12 @@ public sealed class MacApplicationsScannerTests
 
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
         }
+
+        public Task<ProcessResult> RunAsync(
+            string exe,
+            string args,
+            IReadOnlyDictionary<string, string> environment,
+            CancellationToken cancellationToken = default) => RunAsync(exe, args, cancellationToken);
 
         public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
             (await RunAsync(exe, args, cancellationToken)).StandardOutput;

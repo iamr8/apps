@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -35,6 +36,12 @@ public sealed partial class MacApplicationsScanner(
     // Homebrew's own HOMEBREW_API_AUTO_UPDATE_SECS default, so a release is seen as soon as brew sees it.
     internal static readonly TimeSpan DefaultBrewCacheMaxAge = TimeSpan.FromSeconds(450);
 
+    // A normal refresh takes 2-7 s in total, so a download that needs longer means a slow server.
+    private const int BrewDownloadLimitSeconds = 8;
+
+    // Older data waits for the full download, so a connection that is always slow still gets new releases.
+    private static readonly TimeSpan BrewDownloadLimitMaxAge = TimeSpan.FromHours(24);
+
     private static readonly HashSet<string> ChannelMarkers = new(StringComparer.Ordinal)
     {
         "beta", "nightly", "insiders", "insider", "preview", "canary", "dev", "alpha", "rc"
@@ -59,6 +66,11 @@ public sealed partial class MacApplicationsScanner(
         init => _brewExecutablePath = value;
     }
 
+    /// <summary>The curl config that limits Homebrew's downloads. Settable in tests to isolate the file.</summary>
+    internal string BrewCurlConfigPath { get; init; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".local", "share", "apps", "brew-curlrc");
+
     /// <summary>The app folders to scan, each flagged when it holds system apps. Settable in tests to skip the filesystem probe.</summary>
     internal Dictionary<string, bool> AppRoots
     {
@@ -75,6 +87,9 @@ public sealed partial class MacApplicationsScanner(
 
     /// <inheritdoc/>
     public string ProgressItemNoun => "app";
+
+    /// <inheritdoc/>
+    public string? Notice { get; private set; }
 
     public OS SupportedOS => OS.MacOS;
     public AppKind Kind => AppKind.App | AppKind.Extension | AppKind.Package;
@@ -622,7 +637,8 @@ public sealed partial class MacApplicationsScanner(
     /// <paramref name="maxAge"/>. <c>brew info</c> — the only Homebrew command this scanner runs —
     /// never triggers Homebrew's own auto-update, so without this the cached <c>versions.stable</c>
     /// can lag the real latest and outdated formulae/casks are silently reported as up-to-date.
-    /// A failed or slow refresh is non-fatal: a stale cache still yields a best-effort result.
+    /// A failed or slow refresh is non-fatal: a stale cache still yields a best-effort result, and
+    /// <see cref="Notice"/> tells the user how old it is.
     /// </summary>
     internal async Task RefreshBrewApiCacheIfStaleAsync(
         string brewExe,
@@ -640,11 +656,57 @@ public sealed partial class MacApplicationsScanner(
 
         logger.LogDebug("Homebrew API cache is stale (written {Written}), running '{Exe} update' to refresh", newestWriteUtc?.ToString("o", CultureInfo.InvariantCulture) ?? "never", brewExe);
 
-        var result = await runner.RunAsync(brewExe, "update --quiet", cancellationToken).ConfigureAwait(false);
-        if (!result.Success)
+        var limitDownload = newestWriteUtc is { } written && nowUtc - written < BrewDownloadLimitMaxAge;
+        var environment = limitDownload
+            ? await CreateBrewDownloadLimitAsync(cancellationToken).ConfigureAwait(false)
+            : ReadOnlyDictionary<string, string>.Empty;
+        var result = await runner.RunAsync(brewExe, "update --quiet", environment, cancellationToken).ConfigureAwait(false);
+        if (result.Success)
         {
-            logger.LogWarning("'{Exe} update' failed (exit {Code}): {Error}", brewExe, result.ExitCode, result.StandardError.Trim());
+            return;
         }
+
+        logger.LogWarning("'{Exe} update' failed (exit {Code}): {Error}", brewExe, result.ExitCode, result.StandardError.Trim());
+
+        // The update can also fail in another step, after the download succeeded.
+        if (GetNewestApiCacheWriteUtc(apiCacheDir) is { } current && IsCacheStale(current, nowUtc, maxAge))
+        {
+            var date = current.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            Notice = $"Homebrew data is from {date}: the refresh failed or was too slow. Newer releases may be missing.";
+        }
+    }
+
+    /// <summary>
+    /// Returns the environment that makes <c>brew</c> give up a download after <see cref="BrewDownloadLimitSeconds"/>.
+    /// Empty when the user has a curl config for Homebrew, or when ours cannot be written.
+    /// </summary>
+    /// <remarks>
+    /// Killing <c>brew update</c> instead could interrupt its git rebase and break the Homebrew repository.
+    /// Retries are off because curl applies the limit to each try.
+    /// </remarks>
+    private async Task<IReadOnlyDictionary<string, string>> CreateBrewDownloadLimitAsync(CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HOMEBREW_CURLRC")))
+        {
+            return ReadOnlyDictionary<string, string>.Empty;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(BrewCurlConfigPath)!);
+            await File.WriteAllTextAsync(BrewCurlConfigPath, $"max-time = {BrewDownloadLimitSeconds}\n", cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Cannot write {Path}, running 'brew update' without a download limit", BrewCurlConfigPath);
+            return ReadOnlyDictionary<string, string>.Empty;
+        }
+
+        return new Dictionary<string, string>
+        {
+            ["HOMEBREW_CURLRC"] = BrewCurlConfigPath,
+            ["HOMEBREW_CURL_RETRIES"] = "0",
+        };
     }
 
     private async Task<DiscoveredApp> GetElectronApp(string bundlePath, string name, string version, string bundleId, List<DiscoveredApp> subApps, PlistInfo plist, CancellationToken cancellationToken)

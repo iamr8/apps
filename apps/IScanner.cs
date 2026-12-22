@@ -36,6 +36,11 @@ public interface IScanner
     /// </summary>
     IAsyncEnumerable<DiscoveredApp> ScanAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// A warning about this run's results, shown after the summary. <see langword="null"/> when there is none.
+    /// </summary>
+    string? Notice => null;
+
     IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, CancellationToken cancellationToken = default);
 
     /// <summary>
