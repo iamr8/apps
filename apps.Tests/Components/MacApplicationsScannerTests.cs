@@ -961,6 +961,7 @@ public sealed class MacApplicationsScannerTests
     {
         var scanner = CreateScanner(new StubHttpMessageHandler());
         var app = ScannedBundle(scanner, "OrbStack", path: "/Applications/OrbStack.app", installed: "2.2.2");
+        app.Attribute |= AppAttribute.SparkleFeed; // its own feed, not the cask, decides the parent's version
         var cask = OrbCask(installed: "2.2.2", latest: "2.2.3", target: "/Applications/OrbStack.app");
 
         scanner.ApplyCaskToScannedApp(app, cask);
@@ -972,6 +973,21 @@ public sealed class MacApplicationsScannerTests
         // Parent's own version is current, but it rolls up the sub-app so the default view still shows it.
         await Assert.That(new AppRecord(app).UpdateAvailable).IsFalse();
         await Assert.That(new AppRecord(app).HasUpdate).IsTrue();
+    }
+
+    [Test]
+    public async Task ApplyCaskToScannedApp_AppWithoutOwnSource_TakesCaskVersionAndSkipsCache()
+    {
+        // Breaks if the app is looked up on its own: a cached answer then lags the cask's version, so Gemini
+        // is listed as current above an outdated cask row.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var app = ScannedBundle(scanner, "Gemini", path: "/Applications/Gemini.app", installed: "1.159.4.1815");
+        var cask = OrbCask(installed: "1.159.4.1815", latest: "1.159.5.1849", target: "/Applications/Gemini.app");
+
+        scanner.ApplyCaskToScannedApp(app, cask);
+
+        await Assert.That(app.LatestVersion).IsEqualTo("1.159.5.1849");
+        await Assert.That(scanner.GetCacheKey(new AppRecord(app))).IsNull();
     }
 
     [Test]

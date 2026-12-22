@@ -588,13 +588,22 @@ public sealed partial class MacApplicationsScanner(
     /// authoritative — Homebrew's receipt lags for casks that auto-update themselves — so the
     /// sub-app reports the parent's installed version instead of the stale receipt, avoiding a
     /// false "outdated". A cask that manages a different bundle keeps its own recorded version.
+    /// An app with no update source of its own takes its latest version from the cask that installs it.
     /// </summary>
     internal void ApplyCaskToScannedApp(DiscoveredApp app, BrewCaskRecord cask)
     {
         app.Description ??= cask.Description;
         app.BundleId ??= cask.Token;
 
-        var installedVersion = CaskInstallsApp(cask, app) ? app.InstalledVersion : cask.InstalledVersion;
+        var sameBundle = CaskInstallsApp(cask, app);
+        var installedVersion = sameBundle ? app.InstalledVersion : cask.InstalledVersion;
+
+        // An app without its own update source would look up this same cask online, and a cached answer can
+        // lag the version Homebrew just reported.
+        if (sameBundle && GetCacheKey(new AppRecord(app))?.StartsWith("cask|", StringComparison.Ordinal) == true)
+        {
+            app.LatestVersion = cask.LatestVersion;
+        }
 
         app.SubApps ??= [];
         app.SubApps.Add(new DiscoveredApp(this, cask.Name[0], new AppIdentifier(Name, DisplayName, "Cask"), AppKind.App)
