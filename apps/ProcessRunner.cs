@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 
 using Microsoft.Extensions.Logging;
@@ -20,7 +21,14 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger) : IProcessRunne
 
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
-    public async Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
+    public Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
+        => RunAsync(exe, args, ReadOnlyDictionary<string, string>.Empty, cancellationToken);
+
+    public async Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        IReadOnlyDictionary<string, string> environment,
+        CancellationToken cancellationToken = default)
     {
         logger.LogDebug("Running: {Exe} {Args}", exe, args);
 
@@ -29,6 +37,11 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger) : IProcessRunne
         {
             using var proc = new Process();
             proc.StartInfo = BuildStartInfo(exe, args);
+            foreach (var (name, value) in environment)
+            {
+                proc.StartInfo.Environment[name] = value;
+            }
+
             proc.Start();
 
             // Link the caller's token with a timeout so hung subprocesses are killed.

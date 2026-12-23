@@ -12,6 +12,16 @@ public interface IProcessRunner
     Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Like <see cref="RunAsync(string, string, CancellationToken)"/>, with <paramref name="environment"/> added to
+    /// the variables the subprocess inherits.
+    /// </summary>
+    Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        IReadOnlyDictionary<string, string> environment,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Convenience overload — returns stdout on success, or throws on non-zero exit.
     /// </summary>
     Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default);
