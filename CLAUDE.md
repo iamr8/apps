@@ -257,6 +257,17 @@ VERSION          ← contains e.g. "1.2.0" (no "v" prefix, no trailing newline b
    release of any kind, so it moves to stable when a newer stable ships. `--upgrade` never downgrades.
    Versions compare in SemVer order: `0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`.
 
+#### Slow checks on the way to a release
+
+From the dev PR to the release, the same checks run several times. When a PR's checks take a long time, you can
+bypass them and merge (`gh pr merge --admin`) if they are identical to the previous pipeline's checks:
+
+- The same checks already passed in the previous pipeline.
+- The PR adds nothing since that pipeline except a `VERSION` bump. Compare with `git diff <previous-sha> <pr-head>`.
+
+A check that failed, was cancelled, or never got a runner did not pass, so it does not count. Name the bypassed
+checks and the earlier run when you report the merge.
+
 The version is **not** driven by git tags: pushing a tag no longer starts a release, and there is no
 `tag.yml`. The `VERSION` file on `main` is the single source of truth. The tag is created by the release
 job purely as the anchor GitHub Releases require.
