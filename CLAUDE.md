@@ -263,7 +263,8 @@ From the dev PR to the release, the same checks run several times. When a PR's c
 bypass them and merge (`gh pr merge --admin`) if they are identical to the previous pipeline's checks:
 
 - The same checks already passed in the previous pipeline.
-- The PR adds nothing since that pipeline except a `VERSION` bump. Compare with `git diff <previous-sha> <pr-head>`.
+- The PR adds nothing since that pipeline except a `VERSION` bump or docs-only changes. Compare with
+  `git diff <previous-sha> <pr-head>`.
 
 A check that failed, was cancelled, or never got a runner did not pass, so it does not count. Name the bypassed
 checks and the earlier run when you report the merge.
