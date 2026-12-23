@@ -722,6 +722,16 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         Console.WriteLine();
     }
 
+    /// <summary>Prints each scanner's <see cref="IScanner.Notice"/> below the summary.</summary>
+    public void RenderNotices()
+    {
+        foreach (var notice in _scanners.Values.Select(s => s.Notice).OfType<string>())
+        {
+            Console.WriteLine(AnsiStyle.Yellow(notice));
+            Console.WriteLine();
+        }
+    }
+
     private void PrintTableFmt(IReadOnlyList<AppRecord> apps)
     {
         if (apps.Count == 0)

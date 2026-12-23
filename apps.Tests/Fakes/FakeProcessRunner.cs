@@ -11,6 +11,12 @@ public sealed class FakeProcessRunner : IProcessRunner
     /// <summary>Every command line that was executed, in call order.</summary>
     public List<string> Invocations { get; } = [];
 
+    /// <summary>Optional side effect of a command, such as writing a file.</summary>
+    public Action? OnRun { get; set; }
+
+    /// <summary>The environment passed with the last command; empty when none was passed.</summary>
+    public IReadOnlyDictionary<string, string> LastEnvironment { get; private set; } = new Dictionary<string, string>();
+
     /// <summary>Registers stdout (exit 0) for the exact <paramref name="exe"/> + <paramref name="args"/> pair.</summary>
     public FakeProcessRunner WithSuccess(string exe, string args, string stdout)
     {
@@ -28,10 +34,21 @@ public sealed class FakeProcessRunner : IProcessRunner
     public Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
     {
         Invocations.Add(Key(exe, args));
+        OnRun?.Invoke();
 
         return _responses.TryGetValue(Key(exe, args), out var result)
             ? Task.FromResult(result)
             : Task.FromResult(new ProcessResult(127, string.Empty, $"no fake response registered for: {Key(exe, args)}"));
+    }
+
+    public Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        IReadOnlyDictionary<string, string> environment,
+        CancellationToken cancellationToken = default)
+    {
+        LastEnvironment = environment;
+        return RunAsync(exe, args, cancellationToken);
     }
 
     public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default)
