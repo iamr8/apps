@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace apps.Components.ClaudeCode;
+namespace apps.Components.AgentPlugins;
 
 /// <summary>Claude Code's list of installed plugins, keyed by <c>plugin@marketplace</c>.</summary>
 internal sealed class InstalledPlugins
@@ -22,6 +22,13 @@ internal sealed class KnownMarketplace
 {
     [JsonPropertyName("source")]
     public PluginSource? Source { get; init; }
+}
+
+/// <summary>The part of Copilot CLI's settings that names the marketplaces.</summary>
+internal sealed class CopilotSettings
+{
+    [JsonPropertyName("extraKnownMarketplaces")]
+    public Dictionary<string, KnownMarketplace> Marketplaces { get; init; } = [];
 }
 
 /// <summary>A marketplace's list of plugins.</summary>
@@ -76,6 +83,7 @@ internal sealed class PluginManifest
 
 [JsonSerializable(typeof(InstalledPlugins))]
 [JsonSerializable(typeof(Dictionary<string, KnownMarketplace>))]
+[JsonSerializable(typeof(CopilotSettings))]
 [JsonSerializable(typeof(Marketplace))]
 [JsonSerializable(typeof(PluginManifest))]
-internal sealed partial class ClaudeCodeJsonContext : JsonSerializerContext;
+internal sealed partial class AgentPluginsJsonContext : JsonSerializerContext;
