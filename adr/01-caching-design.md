@@ -39,9 +39,10 @@ working offline are secondary gains.
 - Discovery (Stage 1) is not cached (Reframe 1).
 - Not cached because they are already free: Homebrew formulae and casks, and `softwareupdate` items. Their
   latest version comes from local data during the scan, with no HTTP at check time.
-- `brew update` refreshes that local data when it is older than 450 s. Its 4 MB download stops after 8 s
+- `brew update` refreshes that local data when it is older than 450 s. Its 4 MB download stops after 3 s
   while the data is less than 24 h old. The run then uses the old data and says so. The limit is a curl
-  config (`HOMEBREW_CURLRC`), because killing `brew update` could interrupt its git rebase.
+  config (`HOMEBREW_CURLRC`), because killing `brew update` could interrupt its git rebase. The same config
+  sends the response headers to the log, to show which server was slow.
 
 ## Reframe 1 - Discovery and check are different problems
 

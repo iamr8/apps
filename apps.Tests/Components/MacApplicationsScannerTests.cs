@@ -3,6 +3,7 @@ using System.Net;
 using apps.Components.MacOs;
 using apps.Tests.Fakes;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace apps.Tests.Components;
@@ -940,7 +941,7 @@ public sealed class MacApplicationsScannerTests
             await Assert.That(runner.LastEnvironment.ContainsKey("HOMEBREW_CURLRC")).IsEqualTo(limited);
             if (limited)
             {
-                await Assert.That(await File.ReadAllTextAsync(runner.LastEnvironment["HOMEBREW_CURLRC"])).IsEqualTo("max-time = 8\n");
+                await Assert.That(await File.ReadAllTextAsync(runner.LastEnvironment["HOMEBREW_CURLRC"])).IsEqualTo("max-time = 3\ndump-header = \"/dev/stderr\"\n");
                 await Assert.That(runner.LastEnvironment["HOMEBREW_CURL_RETRIES"]).IsEqualTo("0");
             }
         }
@@ -977,6 +978,27 @@ public sealed class MacApplicationsScannerTests
             await scanner.RefreshBrewApiCacheIfStaleAsync("/opt/homebrew/bin/brew", dir, now, TimeSpan.FromSeconds(450), CancellationToken.None);
 
             await Assert.That(scanner.Notice is not null).IsEqualTo(notice);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Test]
+    public async Task RefreshBrewApiCacheIfStaleAsync_Success_LogsServerResponseHeaders()
+    {
+        // Breaks if a slow but successful refresh leaves no trace of which server answered.
+        var dir = CreateTempDir();
+        try
+        {
+            var logger = new RecordingLogger<MacApplicationsScanner>();
+            var runner = new FakeProcessRunner().WithSuccess("/opt/homebrew/bin/brew", "update --quiet", string.Empty, "HTTP/2 200\r\nx-served-by: cache-fra-1\r\n\r\n");
+            var scanner = CreateScanner(new StubHttpMessageHandler(), runner, logger: logger);
+
+            await scanner.RefreshBrewApiCacheIfStaleAsync("/opt/homebrew/bin/brew", dir, DateTimeOffset.UnixEpoch, TimeSpan.FromSeconds(450), CancellationToken.None);
+
+            await Assert.That(logger.Messages.Any(m => m.Contains("x-served-by: cache-fra-1", StringComparison.Ordinal))).IsTrue();
         }
         finally
         {
@@ -1235,7 +1257,8 @@ public sealed class MacApplicationsScannerTests
     private static MacApplicationsScanner CreateScanner(
         StubHttpMessageHandler handler,
         IProcessRunner? runner = null,
-        string[]? caskTokenNames = null)
+        string[]? caskTokenNames = null,
+        ILogger<MacApplicationsScanner>? logger = null)
     {
         // Inject the cask-name list (empty by default) so tests never read the machine's real
         // Homebrew cache and the fuzzy fallback stays deterministic.
@@ -1243,7 +1266,7 @@ public sealed class MacApplicationsScannerTests
             new PlistReader(NullLogger<PlistReader>.Instance),
             runner ?? new FakeProcessRunner(),
             new StubHttpClientFactory(handler),
-            NullLogger<MacApplicationsScanner>.Instance)
+            logger ?? NullLogger<MacApplicationsScanner>.Instance)
         {
             BrewCurlConfigPath = Path.Combine(Path.GetTempPath(), $"apps-brew-curlrc-{Guid.NewGuid():N}"),
             CaskTokenNames = new Lazy<string[]>(() => caskTokenNames ?? []),
