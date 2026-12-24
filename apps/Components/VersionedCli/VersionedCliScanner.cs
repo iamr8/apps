@@ -11,11 +11,12 @@ namespace apps.Components.VersionedCli;
 
 /// <summary>
 /// Discovers command-line tools that install each version into its own folder and link the
-/// active one onto <c>PATH</c> (<c>~/.local/bin/claude</c> → <c>~/.local/share/claude/versions/2.1.348</c>).
+/// active one onto <c>PATH</c> (<c>~/.local/bin/claude</c> → <c>~/.local/share/claude/versions/2.1.348</c>),
+/// or that keep the version in a <c>current</c> link or in the file name.
 /// The latest version comes from the Homebrew cask that ships the same command.
 /// </summary>
 /// <remarks>
-/// The installed version is read from the folder name, so the tool is never run. A cask counts only when
+/// The installed version is read from the folder or file name, so the tool is never run. A cask counts only when
 /// it ships the command and lists the install folder among the paths it removes: a command name alone is
 /// shared by many casks (<c>code</c> belongs to several editors).
 /// </remarks>
@@ -111,8 +112,8 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
     }
 
     /// <summary>
-    /// Returns every command in <paramref name="directories"/> that links to a file named as a version
-    /// inside a <c>versions</c> folder. The first folder wins when a name repeats, as on <c>PATH</c>.
+    /// Returns every command in <paramref name="directories"/> whose install layout names its version.
+    /// The first folder wins when a name repeats, as on <c>PATH</c>.
     /// </summary>
     internal static IReadOnlyList<VersionedCommand> FindVersionedCommands(IEnumerable<string> directories)
     {
@@ -134,19 +135,17 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
             {
                 // An earlier folder's command shadows this one, whatever its layout.
                 var name = Path.GetFileName(entry);
-                if (!seen.Add(name) || ResolveLink(entry) is not { } target)
+                if (!seen.Add(name))
                 {
                     continue;
                 }
 
-                var versions = Path.GetDirectoryName(target);
-                var version = Path.GetFileName(target);
-                if (versions is null || Path.GetFileName(versions) != "versions" || !VersionName().IsMatch(version))
+                // A script that starts the active version is not a link. Its data folder has the link instead.
+                var target = ResolveLink(entry) ?? ResolveLink(Path.Join(Path.GetDirectoryName(directory), "share", name, "current"));
+                if (target is not null && ReadVersion(name, target) is { } command)
                 {
-                    continue;
+                    found.Add(command);
                 }
-
-                found.Add(new VersionedCommand(name, version, Path.GetDirectoryName(versions)!, target));
             }
         }
 
@@ -189,7 +188,8 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
                 switch (artifact[0].GetString())
                 {
                     case ":binary":
-                        ships |= Strings(artifact[1]).Any(binary => Path.GetFileName(binary) == command);
+                        // The options after the file can rename the command: { ":target": "grok" }.
+                        ships |= artifact.EnumerateArray().Skip(1).SelectMany(Strings).Any(binary => Path.GetFileName(binary) == command);
                         break;
                     case ":zap" or ":uninstall":
                         owns |= Strings(artifact[1]).Any(path => ExpandHome(path, home) == root);
@@ -221,6 +221,28 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
         return Directory.GetFiles(directory, "packages.*.jws.json.payload")
             .Order(StringComparer.Ordinal)
             .FirstOrDefault(file => Path.GetFileName(file).StartsWith("packages.arm64_", StringComparison.Ordinal) == arm64);
+    }
+
+    /// <summary>
+    /// Reads the version from <c>versions/1.2.3</c>, or from a file named <c>tool-1.2.3-macos-aarch64</c>.
+    /// </summary>
+    private static VersionedCommand? ReadVersion(string name, string target)
+    {
+        var fileName = Path.GetFileName(target);
+        if (Path.GetDirectoryName(target) is not { } folder || Path.GetDirectoryName(folder) is not { } installRoot)
+        {
+            return null;
+        }
+
+        if (Path.GetFileName(folder) == "versions")
+        {
+            return VersionName().IsMatch(fileName) ? new VersionedCommand(name, fileName, installRoot, target) : null;
+        }
+
+        var match = VersionedFileName().Match(fileName);
+        return match.Success && match.Groups["name"].Value == name
+            ? new VersionedCommand(name, match.Groups["version"].Value, installRoot, target)
+            : null;
     }
 
     private static string? ResolveLink(string path)
@@ -267,7 +289,10 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
 
     [GeneratedRegex(@"^\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
     private static partial Regex VersionName();
+
+    [GeneratedRegex(@"^(?<name>.+?)-(?<version>\d+(\.\d+)+)-(macos|darwin)-[0-9a-z_]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
+    private static partial Regex VersionedFileName();
 }
 
-/// <summary>A command linked to a versioned install: its name, installed version, the folder that holds <c>versions</c>, and the link target.</summary>
+/// <summary>A command linked to a versioned install: its name, installed version, the tool's own folder, and the link target.</summary>
 internal readonly record struct VersionedCommand(string Name, string Version, string InstallRoot, string Target);

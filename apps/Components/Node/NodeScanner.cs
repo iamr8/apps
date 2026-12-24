@@ -61,9 +61,12 @@ public sealed class NodeScanner(IProcessRunner runner, IHttpClientFactory httpCl
             yield return app;
         }
 
-        await foreach (var app in EnumerateGlobalPackages(cancellationToken))
+        if (_npmExecutablePath is not null)
         {
-            yield return app;
+            await foreach (var app in EnumerateGlobalPackages(_npmExecutablePath, _nodeExecutablePath, cancellationToken))
+            {
+                yield return app;
+            }
         }
     }
 
@@ -238,33 +241,29 @@ public sealed class NodeScanner(IProcessRunner runner, IHttpClientFactory httpCl
         };
     }
 
-    private async IAsyncEnumerable<DiscoveredApp> EnumerateGlobalPackages([EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <summary>
+    /// Lists the global packages of npm's current folder and of the folder Node was installed to.
+    /// </summary>
+    /// <remarks>
+    /// The two differ after the user changes npm's <c>prefix</c>. The packages in Node's folder, npm itself
+    /// included, stay installed and on <c>PATH</c>, but a plain <c>npm list -g</c> no longer shows them.
+    /// </remarks>
+    internal async IAsyncEnumerable<DiscoveredApp> EnumerateGlobalPackages(
+        string npmPath,
+        string? nodePath,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        if (_npmExecutablePath is null)
+        const string listCommand = "list -g --depth=0 --json";
+        var commands = new List<string> { listCommand };
+
+        // On Windows, npm keeps global packages in a different layout, so only npm's current folder is listed.
+        if (OperatingSystem.IsMacOS() && Path.GetDirectoryName(Path.GetDirectoryName(nodePath)) is { Length: > 0 } nodePrefix)
         {
-            yield break;
+            commands.Add($"{listCommand} --prefix \"{nodePrefix}\"");
         }
 
-        var result = await runner.RunAsync(_npmExecutablePath!, "list -g --depth=0 --json", cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(result.StandardOutput))
-        {
-            logger.LogWarning("'npm list -g' produced no output. Err: {Err}", result.StandardError.Trim());
-            yield break;
-        }
-
-        List<(string Name, string? Version)> packages;
-        try
-        {
-            packages = ParseGlobalPackages(result.StandardOutput);
-        }
-        catch (JsonException ex)
-        {
-            logger.LogWarning(ex, "Failed to parse 'npm list -g' JSON output");
-            yield break;
-        }
-
-        foreach (var (packageName, version) in packages)
+        var outputs = await Task.WhenAll(commands.Select(command => runner.RunAsync(npmPath, command, cancellationToken)));
+        foreach (var (packageName, version) in outputs.SelectMany(ReadGlobalPackages).Distinct())
         {
             yield return new DiscoveredApp(this,
                 packageName,
@@ -279,9 +278,29 @@ public sealed class NodeScanner(IProcessRunner runner, IHttpClientFactory httpCl
         }
     }
 
+    private List<(string Name, string? Version)> ReadGlobalPackages(ProcessResult result)
+    {
+        if (string.IsNullOrWhiteSpace(result.StandardOutput))
+        {
+            logger.LogWarning("'npm list -g' produced no output. Err: {Err}", result.StandardError.Trim());
+            return [];
+        }
+
+        try
+        {
+            return ParseGlobalPackages(result.StandardOutput);
+        }
+        catch (JsonException ex)
+        {
+            logger.LogWarning(ex, "Failed to parse 'npm list -g' JSON output");
+            return [];
+        }
+    }
+
     /// <summary>
     /// Parses the <c>dependencies</c> object of <c>npm list -g --json</c> output into
-    /// (name, version) pairs. Throws <see cref="JsonException"/> on malformed JSON.
+    /// (name, version) pairs. A linked local folder (<c>npm link</c>) is not a published package, so it is
+    /// left out. Throws <see cref="JsonException"/> on malformed JSON.
     /// </summary>
     internal static List<(string Name, string? Version)> ParseGlobalPackages(string json)
     {
@@ -295,6 +314,13 @@ public sealed class NodeScanner(IProcessRunner runner, IHttpClientFactory httpCl
 
         foreach (var entry in deps.EnumerateObject())
         {
+            if (entry.Value.TryGetProperty("resolved", out var resolved)
+                && resolved.ValueKind == JsonValueKind.String
+                && resolved.GetString()!.StartsWith("file:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             string? version = null;
             if (entry.Value.TryGetProperty("version", out var verProp))
             {
