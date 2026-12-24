@@ -2,6 +2,7 @@ using apps.Components.Chrome;
 using apps.Components.ClaudeCode;
 using apps.Components.Docker;
 using apps.Components.Dotnet;
+using apps.Components.GitHubCli;
 using apps.Components.Go;
 using apps.Components.JetBrains;
 using apps.Components.MacOs;
@@ -37,6 +38,7 @@ public static class ComponentRegistration
         services.AddWindows();
         services.AddChrome();
         services.AddVersionedCli();
+        services.AddGitHubCli();
         services.AddStandaloneCli();
         services.AddClaudeCode();
         return services;

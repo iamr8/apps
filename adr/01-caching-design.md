@@ -139,6 +139,7 @@ or every upgrade would orphan the entry.
 | .NET global tools | NuGet package id | - |
 | Go | module path | - |
 | JetBrains plugins | plugin xml id | IDE build (`product-buildNumber`) |
+| GitHub CLI extensions | `owner/repo` | - |
 | Claude Code plugins | marketplace `owner/repo` and plugin id | - |
 | Node | npm package name | - |
 | Python interpreters | `python.org` or `uv` | minor version |
