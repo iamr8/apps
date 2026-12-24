@@ -1,4 +1,5 @@
 using apps.Components.Chrome;
+using apps.Components.ClaudeCode;
 using apps.Components.Docker;
 using apps.Components.Dotnet;
 using apps.Components.Go;
@@ -35,6 +36,7 @@ public static class ComponentRegistration
         services.AddWindows();
         services.AddChrome();
         services.AddVersionedCli();
+        services.AddClaudeCode();
         return services;
     }
 }
