@@ -1398,6 +1398,12 @@ public sealed class MacApplicationsScannerTests
             IReadOnlyDictionary<string, string> environment,
             CancellationToken cancellationToken = default) => RunAsync(exe, args, cancellationToken);
 
+        public Task<ProcessResult> RunAsync(
+            string exe,
+            string args,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default) => RunAsync(exe, args, cancellationToken);
+
         public async Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default) =>
             (await RunAsync(exe, args, cancellationToken)).StandardOutput;
     }

@@ -9,7 +9,7 @@ namespace apps;
 /// Runs subprocesses with a global concurrency cap (one per logical core, floor of 6) to avoid overloading the system.
 /// stdout and stderr are read concurrently with WaitForExitAsync to prevent deadlocks
 /// when a child fills its pipe buffer.
-/// Each subprocess is killed after <see cref="DefaultTimeout"/> if it has not exited.
+/// Each subprocess is killed after <see cref="DefaultTimeout"/>, or the timeout the caller gives, if it has not exited.
 /// </summary>
 public sealed class ProcessRunner(ILogger<ProcessRunner> logger) : IProcessRunner
 {
@@ -24,11 +24,28 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger) : IProcessRunne
     public Task<ProcessResult> RunAsync(string exe, string args, CancellationToken cancellationToken = default)
         => RunAsync(exe, args, ReadOnlyDictionary<string, string>.Empty, cancellationToken);
 
-    public async Task<ProcessResult> RunAsync(
+    public Task<ProcessResult> RunAsync(
         string exe,
         string args,
         IReadOnlyDictionary<string, string> environment,
         CancellationToken cancellationToken = default)
+        => RunAsync(exe, args, environment, DefaultTimeout, closeInput: false, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+        => RunAsync(exe, args, ReadOnlyDictionary<string, string>.Empty, timeout, closeInput: true, cancellationToken);
+
+    private async Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        IReadOnlyDictionary<string, string> environment,
+        TimeSpan timeout,
+        bool closeInput,
+        CancellationToken cancellationToken)
     {
         logger.LogDebug("Running: {Exe} {Args}", exe, args);
 
@@ -42,11 +59,16 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger) : IProcessRunne
                 proc.StartInfo.Environment[name] = value;
             }
 
+            proc.StartInfo.RedirectStandardInput = closeInput;
             proc.Start();
+            if (closeInput)
+            {
+                proc.StandardInput.Close();
+            }
 
             // Link the caller's token with a timeout so hung subprocesses are killed.
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(DefaultTimeout);
+            timeoutCts.CancelAfter(timeout);
             var linked = timeoutCts.Token;
 
             // Read stdout + stderr concurrently with WaitForExitAsync.
@@ -63,8 +85,8 @@ public sealed class ProcessRunner(ILogger<ProcessRunner> logger) : IProcessRunne
                 // Timeout fired, not caller cancellation — kill the hung process.
                 TryKill(proc);
                 logger.LogWarning("{Exe} {Args} killed after {Timeout}s timeout",
-                    exe, args, DefaultTimeout.TotalSeconds);
-                return new ProcessResult(-1, string.Empty, $"Process timed out after {DefaultTimeout.TotalSeconds}s");
+                    exe, args, timeout.TotalSeconds);
+                return new ProcessResult(-1, string.Empty, $"Process timed out after {timeout.TotalSeconds}s");
             }
 
             var stdout = await stdoutTask;
