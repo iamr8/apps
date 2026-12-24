@@ -155,6 +155,48 @@ public sealed class NodeScannerTests
         await Assert.That(keys.GetCacheKey(sdk)).IsNull();
     }
 
+    [Test]
+    public async Task EnumerateGlobalPackages_ReadsNpmsFolderAndTheFolderOfNode()
+    {
+        // Breaks if only npm's own prefix is listed, if a package in both folders is listed twice, or if a
+        // linked local folder is listed: it is not a published package.
+        var runner = new FakeProcessRunner()
+            .WithSuccess("/usr/local/bin/npm", "list -g --depth=0 --json", """{ "dependencies": { "yarn": { "version": "1.22.22" } } }""")
+            .WithSuccess("/usr/local/bin/npm", "list -g --depth=0 --json --prefix \"/usr/local\"", """
+                {
+                  "dependencies": {
+                    "yarn": { "version": "1.22.22" },
+                    "npm": { "version": "12.1.0" },
+                    "my-project": { "version": "2.0.0", "resolved": "file:../../../../Users/me/my-project" }
+                  }
+                }
+                """);
+
+        await Assert.That(await GlobalPackages(runner)).IsEquivalentTo(["yarn", "npm"]);
+    }
+
+    [Test]
+    public async Task EnumerateGlobalPackages_OneUnreadableFolder_KeepsTheOther()
+    {
+        var runner = new FakeProcessRunner()
+            .WithFailure("/usr/local/bin/npm", "list -g --depth=0 --json", "broken prefix")
+            .WithSuccess("/usr/local/bin/npm", "list -g --depth=0 --json --prefix \"/usr/local\"", """{ "dependencies": { "npm": { "version": "12.1.0" } } }""");
+
+        await Assert.That(await GlobalPackages(runner)).IsEquivalentTo(["npm"]);
+    }
+
+    private static async Task<List<string>> GlobalPackages(FakeProcessRunner runner)
+    {
+        var scanner = new NodeScanner(runner, new StubHttpClientFactory(new StubHttpMessageHandler()), NullLogger<NodeScanner>.Instance);
+        var names = new List<string>();
+        await foreach (var app in scanner.EnumerateGlobalPackages("/usr/local/bin/npm", "/usr/local/bin/node"))
+        {
+            names.Add(app.Name);
+        }
+
+        return names;
+    }
+
     private static NodeScanner CreateScanner(StubHttpMessageHandler handler) =>
         new(new FakeProcessRunner(), new StubHttpClientFactory(handler), NullLogger<NodeScanner>.Instance);
 
