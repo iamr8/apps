@@ -146,6 +146,7 @@ or every upgrade would orphan the entry.
 | Python interpreters | `python.org` or `uv` | minor version |
 | Python packages | PyPI package name | Python minor version |
 | VS Code extensions | extension id | - |
+| Zed extensions | extension id | - |
 
 ### Entry
 
