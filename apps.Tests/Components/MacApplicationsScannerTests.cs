@@ -1051,6 +1051,31 @@ public sealed class MacApplicationsScannerTests
     }
 
     [Test]
+    [Arguments("1.219.1", "1.219.1.1", "1.219.1.1", false)]
+    [Arguments("1.219.1", "1.219.1.1", "1.219.1.2", true)]
+    [Arguments("1.219.1", "1.219.1.1", "1.220.0.1", true)]
+    [Arguments("1.9", "2", "2", true)]
+    [Arguments("1.9", null, "1.9.1", true)]
+    public async Task ApplyCaskToScannedApp_LatestIsTheInstalledBuildNumber_UpToDate(
+        string installed,
+        string? build,
+        string latest,
+        bool outdated)
+    {
+        // Superhuman Go shows 1.219.1, but its build number is the full 1.219.1.1 that its cask uses. Breaks if that
+        // counts as an update, or if a real update or an unrelated build counter is hidden.
+        var scanner = CreateScanner(new StubHttpMessageHandler());
+        var app = ScannedBundle(scanner, "OrbStack", path: "/Applications/OrbStack.app", installed: installed, build: build);
+        var cask = OrbCask(installed: installed, latest: latest, target: "/Applications/OrbStack.app");
+
+        scanner.ApplyCaskToScannedApp(app, cask);
+
+        await Assert.That(new AppRecord(app).UpdateAvailable).IsEqualTo(outdated);
+        await Assert.That(new AppRecord(app.SubApps![0]).UpdateAvailable).IsEqualTo(outdated);
+        await Assert.That(new AppRecord(app).HasUpdate).IsEqualTo(outdated);
+    }
+
+    [Test]
     public async Task ApplyCaskToScannedApp_SameBundleGenuinelyOutdated_SubAppOutdated_ParentRollsUp()
     {
         var scanner = CreateScanner(new StubHttpMessageHandler());
@@ -1225,12 +1250,14 @@ public sealed class MacApplicationsScannerTests
         string name,
         string path,
         string installed,
-        bool appStore = false)
+        bool appStore = false,
+        string? build = null)
     {
         var attribute = AppAttribute.App | AppAttribute.MacApp | (appStore ? AppAttribute.AppStoreApp : AppAttribute.None);
         return new DiscoveredApp(scanner, name, new AppIdentifier("Application", "Application"), AppKind.App)
         {
             InstalledVersion = installed,
+            InstalledBuildNumber = build,
             Path = path,
             Attribute = attribute,
         };
