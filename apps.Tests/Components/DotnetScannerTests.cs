@@ -271,6 +271,81 @@ public sealed class DotnetScannerTests
     }
 
     [Test]
+    public async Task EnumerateTemplates_ListsPackagesFromNuGetOrg()
+    {
+        // Breaks if a template folder without a package id, or a package from a private feed, is sent to nuget.org.
+        var found = await Templates("""
+            {
+              "Packages": [
+                { "Details": { "PackageId": "Aspire.ProjectTemplates", "NuGetSource": "https://api.nuget.org/v3/index.json", "Version": "9.5.0" } },
+                { "Details": { "PackageId": "Company.Templates", "NuGetSource": "https://nuget.company.test/v3/index.json", "Version": "1.0.0" } },
+                { "MountPointUri": "/Users/me/my-template" },
+                { "MountPointUri": "/Users/me/other-template", "Details": {} }
+              ]
+            }
+            """);
+
+        await Assert.That(found.Select(a => (a.Name, a.InstalledVersion))).IsEquivalentTo([("Aspire.ProjectTemplates", (string?)"9.5.0")]);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("not json")]
+    [Arguments("{}")]
+    public async Task EnumerateTemplates_WithoutReadableList_ReturnsNothing(string? json)
+    {
+        await Assert.That(await Templates(json)).IsEmpty();
+    }
+
+    [Test]
+    public async Task CheckAsync_Template_AsksNuGetAndSharesTheToolCacheKey()
+    {
+        var scanner = CreateScanner(new StubHttpMessageHandler()
+            .WithJson("/v3-flatcontainer/xunit.v3.templates/index.json", """{ "versions": ["4.0.0", "4.0.4", "5.0.0-pre.1"] }"""));
+        var record = new AppRecord(new DiscoveredApp(scanner, "xunit.v3.templates", new AppIdentifier("Dotnet", ".NET", "Template"), AppKind.DevTool)
+        {
+            InstalledVersion = "4.0.0",
+            Attribute = AppAttribute.DevTool,
+        });
+
+        await foreach (var (_, error) in scanner.CheckAsync([record]))
+        {
+            await Assert.That(error).IsFalse();
+        }
+
+        await Assert.That(record.App.LatestVersion).IsEqualTo("4.0.4");
+        await Assert.That(((IScanner)scanner).GetCacheKey(record)).IsEqualTo("nuget|xunit.v3.templates");
+    }
+
+    private static async Task<List<DiscoveredApp>> Templates(string? json)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"apps-templates-{Guid.NewGuid():N}.json");
+        try
+        {
+            if (json is not null)
+            {
+                await File.WriteAllTextAsync(path, json);
+            }
+
+            var scanner = new DotnetScanner(new StubHttpClientFactory(new StubHttpMessageHandler()), new FakeProcessRunner(), NullLogger<DotnetScanner>.Instance)
+            {
+                TemplatesPath = path,
+            };
+            var found = new List<DiscoveredApp>();
+            await foreach (var app in scanner.EnumerateTemplates())
+            {
+                found.Add(app);
+            }
+
+            return found;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Test]
     public async Task GetCacheKey_NamesTheChannelOrPackageOfEachRecord()
     {
         IScanner scanner = CreateScanner(new StubHttpMessageHandler());
