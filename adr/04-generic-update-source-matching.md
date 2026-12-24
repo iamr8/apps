@@ -60,8 +60,8 @@ known reason is not counted as unchecked. The label is set when results are clas
 
 ### 3. Count unchecked apart from failed
 
-The checklist row counts errors as failures and apps with no source as unchecked, the same split the
-footer uses: `Applications: 129 apps · 1 update · 7 unchecked`.
+Only an error counts as a failure. The progress output shows a row for a source only when it failed:
+`[!] Applications: 129 apps · 1 failure`. Apps with no source appear only in the footer, as unchecked.
 
 ## Not covered
 
@@ -82,4 +82,4 @@ footer uses: `Applications: 129 apps · 1 update · 7 unchecked`.
 - A catalog download failure leaves the app unchecked and logs a warning; the run goes on.
 - An App Store app with no Mac result is labeled "not in Mac App Store", also from the cache; a
   failed lookup is not labeled.
-- The checklist shows unchecked apps as "unchecked" and only errors as "failures".
+- An unchecked app adds no row to the progress output; an error adds a row with "1 failure".
