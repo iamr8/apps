@@ -9,8 +9,8 @@ using Microsoft.Extensions.Logging;
 namespace apps.Components.Dotnet;
 
 /// <summary>
-/// Discovers .NET SDKs, runtimes, and global tools installed on the system.
-/// Checks SDKs/runtimes against the .NET releases index and global tools against the NuGet registry.
+/// Discovers .NET SDKs, runtimes, global tools, and project templates installed on the system.
+/// Checks SDKs/runtimes against the .NET releases index, and global tools and templates against the NuGet registry.
 /// </summary>
 public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcessRunner runner, ILogger<DotnetScanner> logger)
     : IScanner
@@ -36,6 +36,10 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
     public OS SupportedOS => OS.MacOS | OS.Windows;
     public AppKind Kind => AppKind.DevTool;
 
+    /// <summary>The file that lists the installed project templates. Settable in tests.</summary>
+    internal string TemplatesPath { get; init; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".templateengine", "packages.json");
+
     public bool IsAvailable()
     {
         _executablePath = ScannerHelper.FindExecutable("dotnet");
@@ -58,13 +62,18 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
         {
             yield return tool;
         }
+
+        await foreach (var template in EnumerateTemplates(cancellationToken))
+        {
+            yield return template;
+        }
     }
 
     /// <inheritdoc/>
-    /// <remarks>SDKs and runtimes share one answer per channel; global tools are keyed by NuGet package id.</remarks>
+    /// <remarks>SDKs and runtimes share one answer per channel; global tools and templates are keyed by NuGet package id.</remarks>
     public string? GetCacheKey(AppRecord record)
     {
-        if (record.App.Identifier.Qualifier == "Global Tool")
+        if (IsNuGetPackage(record))
         {
             return $"nuget|{record.App.Name.ToLowerInvariant()}";
         }
@@ -76,7 +85,7 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
     {
         DotnetReleasesIndex? releasesIndex = null;
         var releasesIndexFetchFailed = false;
-        if (apps.Any(r => r.App.Identifier.Qualifier != "Global Tool"))
+        if (apps.Any(r => !IsNuGetPackage(r)))
         {
             try
             {
@@ -94,7 +103,7 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
         var nugets = new List<AppRecord>();
         foreach (var record in apps)
         {
-            if (record.App.Identifier.Qualifier == "Global Tool")
+            if (IsNuGetPackage(record))
             {
                 nugets.Add(record);
             }
@@ -204,7 +213,46 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
     }
 
     /// <summary>
-    /// Checks the latest version of a global tool from the NuGet registry and writes the result to the channel.
+    /// Reads the project templates added with <c>dotnet new install</c>. Only packages from nuget.org are
+    /// listed, because the check asks nuget.org.
+    /// </summary>
+    internal async IAsyncEnumerable<DiscoveredApp> EnumerateTemplates([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(TemplatesPath))
+        {
+            yield break;
+        }
+
+        DotnetTemplateList? list = null;
+        try
+        {
+            await using var stream = File.OpenRead(TemplatesPath);
+            list = await JsonSerializer.DeserializeAsync(stream, DotnetJsonContext.Default.DotnetTemplateList, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Cannot read the .NET template list at {Path}", TemplatesPath);
+        }
+
+        foreach (var package in list?.Packages ?? [])
+        {
+            if (package.Details is { PackageId: { } id, Version: { } version, NuGetSource: { } source }
+                && Uri.TryCreate(source, UriKind.Absolute, out var uri)
+                && uri.Host == "api.nuget.org")
+            {
+                yield return new DiscoveredApp(this, id,
+                    new AppIdentifier(Name, DisplayName, "Template"),
+                    AppKind.DevTool)
+                {
+                    InstalledVersion = version,
+                    Attribute = AppAttribute.DevTool,
+                };
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks the latest version of a global tool or template from the NuGet registry and writes the result to the channel.
     /// </summary>
     private async Task CheckNuGetVersionAsync(AppRecord record, ChannelWriter<(AppRecord Record, bool Error)> writer, CancellationToken cancellationToken)
     {
@@ -338,6 +386,8 @@ public sealed class DotnetScanner(IHttpClientFactory httpClientFactory, IProcess
 
         return versions[^1];
     }
+
+    private static bool IsNuGetPackage(AppRecord record) => record.App.Identifier.Qualifier is "Global Tool" or "Template";
 
     /// <summary>
     /// Returns the <c>major.minor</c> segment of a version string so that different

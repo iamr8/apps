@@ -15,6 +15,12 @@ Find out what is outdated on your Mac, from GUI apps to SDKs, CLI tools and edit
 | `package`       | Homebrew formulae                                                                                              |
 | `dev`           | .NET SDKs, runtimes and global tools, Node.js and global npm packages, Go and Go binaries, Docker images, versioned CLI tools |
 | `ext`           | VS Code extensions, JetBrains plugins, Chrome extensions, Safari extensions, GitHub CLI extensions                                    |
+| `dev`           | .NET SDKs, runtimes and global tools, Node.js and global npm packages, Go and Go binaries, Docker images, versioned CLI tools, and uv, PowerShell, Nmap, Inso and Antigravity CLI installed without Homebrew |
+| `dev`           | .NET SDKs, runtimes, global tools and project templates, Node.js and global npm packages, Go and Go binaries, Docker images, versioned CLI tools |
+| `dev`           | .NET SDKs, runtimes and global tools, Node.js and global npm packages, Python (python.org and `uv`) and the packages you installed with `pip`, Go and Go binaries, Docker images, versioned CLI tools |
+| `ext`           | VS Code extensions, JetBrains plugins, Chrome extensions, Safari extensions                                    |
+| `dev`           | .NET SDKs, runtimes and global tools, Node.js and global npm packages, Go and Go binaries, Docker images, versioned CLI tools |
+| `ext`           | VS Code extensions, JetBrains plugins, Chrome extensions, Safari extensions, Claude Code plugins                                    |
 
 ## Install
 
