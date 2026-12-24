@@ -6,6 +6,7 @@ using apps.Components.Go;
 using apps.Components.JetBrains;
 using apps.Components.MacOs;
 using apps.Components.Node;
+using apps.Components.Python;
 using apps.Components.VersionedCli;
 using apps.Components.VsCode;
 using apps.Components.Windows;
@@ -26,6 +27,7 @@ public static class ComponentRegistration
     {
         services.AddDotnet();
         services.AddNode();
+        services.AddPython();
         services.AddGo();
         services.AddDocker();
         services.AddVsCode();
