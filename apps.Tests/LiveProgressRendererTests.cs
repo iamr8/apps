@@ -6,6 +6,25 @@ namespace apps.Tests;
 public sealed class LiveProgressRendererTests
 {
     [Test]
+    public async Task RenderSummary_NoVulnerabilityFound_DoesNotClaimAnAudit()
+    {
+        // Breaks if the footer says there are no vulnerabilities, although no run audits the packages.
+        LiveProgressRenderer.RenderSummary(
+            discovered: 3,
+            @checked: 2,
+            updatesAvailable: 1,
+            pinned: 0,
+            vulnerabilities: 0,
+            errors: 0,
+            @unchecked: 0,
+            TimeSpan.FromSeconds(1));
+
+        var output = TestContext.Current!.GetStandardOutput();
+        await Assert.That(output).Contains("discovered");
+        await Assert.That(output).DoesNotContain("vulnerab");
+    }
+
+    [Test]
     public async Task Checklist_TransitionsThroughScanAndCheckStates()
     {
         var scanner = new FakeScanner { Name = "JetBrains", Kind = AppKind.Extension };
