@@ -697,10 +697,6 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         {
             parts.Add(AnsiStyle.Red(AnsiStyle.Bold(vulnerabilities.ToString()) + " vulnerable"));
         }
-        else
-        {
-            parts.Add(AnsiStyle.Green("no vulnerabilities"));
-        }
 
         if (errors > 0)
         {

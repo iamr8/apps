@@ -141,7 +141,7 @@ or every upgrade would orphan the entry.
 | Go | module path | - |
 | JetBrains plugins | plugin xml id | IDE build (`product-buildNumber`) |
 | GitHub CLI extensions | `owner/repo` | - |
-| Claude Code plugins | marketplace `owner/repo` and plugin id | - |
+| Claude Code, Codex and Copilot CLI plugins | marketplace `owner/repo` and plugin id | - |
 | Node | npm package name | - |
 | Python interpreters | `python.org` or `uv` | minor version |
 | Python packages | PyPI package name | Python minor version |

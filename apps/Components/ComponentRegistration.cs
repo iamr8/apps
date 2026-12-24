@@ -1,5 +1,5 @@
+using apps.Components.AgentPlugins;
 using apps.Components.Chrome;
-using apps.Components.ClaudeCode;
 using apps.Components.Docker;
 using apps.Components.Dotnet;
 using apps.Components.GitHubCli;
@@ -40,7 +40,7 @@ public static class ComponentRegistration
         services.AddVersionedCli();
         services.AddGitHubCli();
         services.AddStandaloneCli();
-        services.AddClaudeCode();
+        services.AddAgentPlugins();
         return services;
     }
 }
