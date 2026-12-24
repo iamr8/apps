@@ -1,7 +1,7 @@
 # Caching Layer - Design Discussion
 
 > Status: steps 1 and 2 implemented (cache file, gate in `CheckOrchestrator`, `--refresh`, keys for
-> macOS apps, .NET, NuGet, npm, VS Code, Chrome, Go and JetBrains). The self-update cache is open. This revision adds run measurements, a
+> macOS apps, .NET, NuGet, npm, VS Code, Chrome, Go, JetBrains and Python). The self-update cache is open. This revision adds run measurements, a
 > survey of the current checkers, and a survey of how similar tools cache update checks.
 
 ## Goal
@@ -140,7 +140,11 @@ or every upgrade would orphan the entry.
 | .NET global tools | NuGet package id | - |
 | Go | module path | - |
 | JetBrains plugins | plugin xml id | IDE build (`product-buildNumber`) |
+| GitHub CLI extensions | `owner/repo` | - |
+| Claude Code plugins | marketplace `owner/repo` and plugin id | - |
 | Node | npm package name | - |
+| Python interpreters | `python.org` or `uv` | minor version |
+| Python packages | PyPI package name | Python minor version |
 | VS Code extensions | extension id | - |
 
 ### Entry
