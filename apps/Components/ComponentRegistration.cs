@@ -6,6 +6,7 @@ using apps.Components.Go;
 using apps.Components.JetBrains;
 using apps.Components.MacOs;
 using apps.Components.Node;
+using apps.Components.StandaloneCli;
 using apps.Components.Python;
 using apps.Components.VersionedCli;
 using apps.Components.VsCode;
@@ -36,6 +37,7 @@ public static class ComponentRegistration
         services.AddWindows();
         services.AddChrome();
         services.AddVersionedCli();
+        services.AddStandaloneCli();
         services.AddClaudeCode();
         return services;
     }
