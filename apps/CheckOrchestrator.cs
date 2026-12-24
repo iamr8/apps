@@ -74,7 +74,7 @@ public sealed class CheckOrchestrator(
             app.App.Source.ClassifyResult(app, error);
             app.CheckFailed = app.CheckFailed || error;
             checkedApps.Add(app);
-            renderer.RenderCheckProgress(app.App.Source.Name, app.HasUpdate, error, app.CheckFailed && !error);
+            renderer.RenderCheckProgress(app.App.Source.Name, app.HasUpdate, error);
         }
 
         await timerCts.CancelAsync().ConfigureAwait(false);

@@ -224,10 +224,10 @@ public sealed class LiveProgressRendererTests
     }
 
     [Test]
-    public async Task Checklist_ItemWithNoSource_CountsAsUncheckedNotFailure()
+    public async Task Checklist_ItemWithNoSource_IsNotAFailure()
     {
-        // Breaks if an item with no update source is counted as a failure again: the row then turns
-        // red and says "1 failure", while the footer calls the same item unchecked.
+        // Breaks if an item with no update source is counted as a failure again: the source then gets
+        // a red row, while the footer calls the same item unchecked.
         var scanner = new FakeScanner { Name = "Apps" };
         var renderer = new LiveProgressRenderer([scanner]);
 
@@ -237,16 +237,75 @@ public sealed class LiveProgressRendererTests
         renderer.StartCheck([(scanner, 2)]);
         renderer.RenderCheckActive(scanner.Name);
         renderer.RenderCheckProgress(scanner.Name, updateAvailable: true, failed: false);
-        renderer.RenderCheckProgress(scanner.Name, updateAvailable: false, failed: false, isUnchecked: true);
+        renderer.RenderCheckProgress(scanner.Name, updateAvailable: false, failed: false);
         renderer.RenderCheckComplete();
 
         var snapshot = renderer.GetChecklistSnapshot(scanner.Name);
         await Assert.That(snapshot.State).IsEqualTo(ChecklistProgressState.Completed);
         await Assert.That(snapshot.Failures).IsEqualTo(0);
 
-        var line = renderer.BuildChecklistLines(int.MaxValue)[2];
-        await Assert.That(line).Contains("1 update · 1 unchecked");
-        await Assert.That(line).DoesNotContain("failure");
+        await Assert.That(renderer.BuildChecklistLines(int.MaxValue, TimeSpan.Zero).Length).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ChecklistLines_WhileRunning_AreOneLineWithTheTotalsOfEverySource()
+    {
+        // Breaks if a source gets its own row again, or if the line counts one source only.
+        var (renderer, first, second) = StartScanOfTwo();
+        renderer.RenderScannerProgress(first.Name, 3);
+        renderer.RenderScannerProgress(second.Name, 4);
+
+        await Assert.That(PlainLines(renderer, TimeSpan.Zero)).IsEqualTo("⠋ Scanning… 7 found [0.0s]");
+
+        renderer.StartCheck([(first, 3), (second, 4)]);
+        renderer.RenderCheckActive(first.Name);
+        renderer.RenderCheckActive(second.Name);
+        renderer.RenderCheckProgress(first.Name, updateAvailable: true, failed: false);
+        renderer.RenderCheckProgress(second.Name, updateAvailable: false, failed: false);
+
+        await Assert.That(PlainLines(renderer, TimeSpan.Zero)).IsEqualTo("⠋ Checking… 2/7 · 1 update [0.0s]");
+    }
+
+    [Test]
+    [Arguments(4.9, "⠋ Checking… 0/7 [0.0s]")]
+    [Arguments(5, "⠋ Checking… 0/7 · waiting for First, Second +1 [0.0s]")]
+    public async Task ChecklistLines_SourceStillRunningAfterFiveSeconds_IsNamed(double seconds, string expected)
+    {
+        // Breaks if a slow source is not named, is named at once, or if the names have no limit.
+        FakeScanner[] scanners = [new() { Name = "First" }, new() { Name = "Second" }, new() { Name = "Third" }, new() { Name = "Done" }];
+        var renderer = new LiveProgressRenderer(scanners);
+        renderer.StartScan(scanners);
+        renderer.StartCheck([(scanners[0], 3), (scanners[1], 2), (scanners[2], 2)]);
+        foreach (var scanner in scanners[..3])
+        {
+            renderer.RenderCheckActive(scanner.Name);
+        }
+
+        await Assert.That(PlainLines(renderer, TimeSpan.FromSeconds(seconds))).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task ChecklistLines_FailedSource_KeepsItsOwnRow()
+    {
+        // Breaks if a failure is lost in the totals, or if its row goes away while the source still runs.
+        var (renderer, first, second) = StartScanOfTwo();
+        renderer.RenderScannerProgress(first.Name, 1);
+        renderer.RenderScannerFailed(first.Name);
+        renderer.RenderScannerProgress(second.Name, 3);
+        renderer.StartCheck([(first, 1), (second, 3)]);
+        renderer.RenderCheckActive(first.Name);
+        renderer.RenderCheckActive(second.Name);
+        renderer.RenderCheckProgress(second.Name, updateAvailable: false, failed: true);
+
+        const string rows = "\n[!] First: 1 item · scan failed\n[!] Second: 3 items · 1 failure";
+        await Assert.That(PlainLines(renderer, TimeSpan.Zero)).IsEqualTo("⠋ Checking… 1/4 [0.0s]" + rows);
+
+        renderer.RenderCheckProgress(first.Name, updateAvailable: false, failed: false);
+        renderer.RenderCheckProgress(second.Name, updateAvailable: true, failed: false);
+        renderer.RenderCheckProgress(second.Name, updateAvailable: false, failed: false);
+        renderer.RenderCheckComplete();
+
+        await Assert.That(PlainLines(renderer, TimeSpan.FromSeconds(9))).IsEqualTo("Completed [0.0s]" + rows);
     }
 
     [Test]
@@ -283,6 +342,22 @@ public sealed class LiveProgressRendererTests
             ["Scanning [0.2s]", "", "[✓] Go: 3 modules"]);
 
         await Assert.That(frame).IsEqualTo("\e[3FScanning [0.2s]\e[K\n\n\n");
+    }
+
+    private static (LiveProgressRenderer Renderer, FakeScanner First, FakeScanner Second) StartScanOfTwo()
+    {
+        var first = new FakeScanner { Name = "First" };
+        var second = new FakeScanner { Name = "Second" };
+        var renderer = new LiveProgressRenderer([first, second]);
+        renderer.StartScan([first, second]);
+        return (renderer, first, second);
+    }
+
+    private static string PlainLines(LiveProgressRenderer renderer, TimeSpan phaseElapsed)
+    {
+        var lines = string.Join('\n', renderer.BuildChecklistLines(int.MaxValue, phaseElapsed));
+        var plain = System.Text.RegularExpressions.Regex.Replace(lines, @"\e\[[0-9;]*m", "");
+        return System.Text.RegularExpressions.Regex.Replace(plain, @"\[\d+\.\ds\]", "[0.0s]");
     }
 
     private static async Task AssertState(
