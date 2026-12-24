@@ -17,6 +17,9 @@ public sealed class FakeProcessRunner : IProcessRunner
     /// <summary>The environment passed with the last command; empty when none was passed.</summary>
     public IReadOnlyDictionary<string, string> LastEnvironment { get; private set; } = new Dictionary<string, string>();
 
+    /// <summary>The time limit passed with the last command that had one.</summary>
+    public TimeSpan? LastTimeout { get; private set; }
+
     /// <summary>Registers stdout and stderr (exit 0) for the exact <paramref name="exe"/> + <paramref name="args"/> pair.</summary>
     public FakeProcessRunner WithSuccess(
         string exe,
@@ -52,6 +55,16 @@ public sealed class FakeProcessRunner : IProcessRunner
         CancellationToken cancellationToken = default)
     {
         LastEnvironment = environment;
+        return RunAsync(exe, args, cancellationToken);
+    }
+
+    public Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        LastTimeout = timeout;
         return RunAsync(exe, args, cancellationToken);
     }
 

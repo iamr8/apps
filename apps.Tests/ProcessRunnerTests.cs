@@ -15,4 +15,28 @@ public sealed class ProcessRunnerTests
 
         await Assert.That(result.StandardOutput).IsEqualTo("set\npath\n");
     }
+
+    [Test]
+    public async Task RunAsync_WithTimeout_GivesTheProgramNoInput()
+    {
+        // Breaks if the program can wait for the keyboard: cat then reads until the time limit and fails.
+        var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance);
+
+        var result = await runner.RunAsync("/bin/cat", "", TimeSpan.FromSeconds(20));
+
+        await Assert.That(result.Success).IsTrue();
+        await Assert.That(result.StandardOutput).IsEmpty();
+    }
+
+    [Test]
+    [Timeout(20_000)]
+    public async Task RunAsync_WithTimeout_StopsAProgramThatDoesNotEnd(CancellationToken cancellationToken)
+    {
+        // Breaks if the given limit is ignored: the default one is longer than this test may take.
+        var runner = new ProcessRunner(NullLogger<ProcessRunner>.Instance);
+
+        var result = await runner.RunAsync("/bin/sleep", "50", TimeSpan.FromMilliseconds(100), cancellationToken);
+
+        await Assert.That(result.Success).IsFalse();
+    }
 }

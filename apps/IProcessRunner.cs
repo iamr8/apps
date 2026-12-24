@@ -22,6 +22,16 @@ public interface IProcessRunner
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Like <see cref="RunAsync(string, string, CancellationToken)"/>, for a program that may wait for the user:
+    /// it gets no keyboard input and is stopped after <paramref name="timeout"/>.
+    /// </summary>
+    Task<ProcessResult> RunAsync(
+        string exe,
+        string args,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Convenience overload — returns stdout on success, or throws on non-zero exit.
     /// </summary>
     Task<string> ReadOutputAsync(string exe, string args, CancellationToken cancellationToken = default);

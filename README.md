@@ -13,7 +13,7 @@ Find out what is outdated on your Mac, from GUI apps to SDKs, CLI tools and edit
 |-----------------|----------------------------------------------------------------------------------------------------------------|
 | `app`           | Apps in `/Applications` and `~/Applications`: App Store, Homebrew casks, Sparkle feeds, Electron update feeds |
 | `package`       | Homebrew formulae                                                                                              |
-| `dev`           | .NET SDKs, runtimes, global tools and project templates, Node.js and global npm packages, Python (python.org and `uv`) and the packages you installed with `pip`, Go and Go binaries, Docker images, versioned CLI tools, and uv, PowerShell, Nmap, Inso and Antigravity CLI installed without Homebrew |
+| `dev`           | .NET SDKs, runtimes, global tools and project templates, Node.js and global npm packages, Python (python.org and `uv`) and the packages you installed with `pip`, Go and Go binaries, Docker images, versioned CLI tools, and other commands on `PATH` that no package manager covers |
 | `ext`           | VS Code and Zed extensions, JetBrains plugins, Chrome extensions, Safari extensions, GitHub CLI extensions, Claude Code, Codex and Copilot CLI plugins |
 
 ## Install
