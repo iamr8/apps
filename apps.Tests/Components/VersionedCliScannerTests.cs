@@ -46,6 +46,13 @@ public class VersionedCliScannerTests
                 [":uninstall", { ":delete": "~/.local/share/tool" }]
               ]
             },
+            "renamed": {
+              "version": "2.0.25",
+              "raw_artifacts": [
+                [":binary", ["agent-host-2.0.25-macos-aarch64"], { ":target": "grok" }],
+                [":zap", { ":rmdir": "~/.grok" }]
+              ]
+            },
             "unversioned": {
               "version": "latest",
               "raw_artifacts": [
@@ -88,8 +95,59 @@ public class VersionedCliScannerTests
     }
 
     [Test]
+    public async Task FindVersionedCommands_ReadsTheCurrentLinkOfAScript()
+    {
+        // Breaks if a command that is a script is skipped although its data folder links to the active version,
+        // or if a script without such a link is taken.
+        var root = Directory.CreateTempSubdirectory("apps-cli-").FullName;
+        try
+        {
+            var bin = Directory.CreateDirectory(Path.Combine(root, "bin")).FullName;
+            var junieRoot = Path.Combine(root, "share", "junie");
+            var version = Directory.CreateDirectory(Path.Combine(junieRoot, "versions", "1468.30")).FullName;
+            Directory.CreateSymbolicLink(Path.Combine(junieRoot, "current"), version);
+            await CreateFile(Path.Combine(bin, "junie"));
+            await CreateFile(Path.Combine(bin, "script"));
+
+            var found = VersionedCliScanner.FindVersionedCommands([bin]);
+
+            await Assert.That(found).IsEquivalentTo(new[] { new VersionedCommand("junie", "1468.30", junieRoot, version) });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task FindVersionedCommands_ReadsTheVersionInTheFileName()
+    {
+        // Breaks if the version is not read from "<command>-<version>-macos-<cpu>", or if a link to a file
+        // without a version, or to the file of another command, is taken.
+        var root = Directory.CreateTempSubdirectory("apps-cli-").FullName;
+        try
+        {
+            var bin = Directory.CreateDirectory(Path.Combine(root, "bin")).FullName;
+            var downloads = Path.Combine(root, ".grok", "downloads");
+            var grok = await CreateFile(Path.Combine(downloads, "grok-0.2.45-macos-aarch64"));
+            File.CreateSymbolicLink(Path.Combine(bin, "grok"), grok);
+            File.CreateSymbolicLink(Path.Combine(bin, "agent"), await CreateFile(Path.Combine(downloads, "grok-macos-aarch64")));
+            File.CreateSymbolicLink(Path.Combine(bin, "other"), grok);
+
+            var found = VersionedCliScanner.FindVersionedCommands([bin]);
+
+            await Assert.That(found).IsEquivalentTo(new[] { new VersionedCommand("grok", "0.2.45", Path.Combine(root, ".grok"), grok) });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
     [Arguments("claude", "/Users/me/.local/share/claude", "2.1.348")]
     [Arguments("tool", "/Users/me/.local/share/tool", "1.2.3")]
+    [Arguments("grok", "/Users/me/.grok", "2.0.25")]
     [Arguments("claude", "/Users/me/.local/share/elsewhere", null)]
     [Arguments("gemini", "/Users/me/.local/share/claude", null)]
     [Arguments("drift", "/Users/me/.local/share/drift", null)]

@@ -17,10 +17,14 @@ public sealed class FakeProcessRunner : IProcessRunner
     /// <summary>The environment passed with the last command; empty when none was passed.</summary>
     public IReadOnlyDictionary<string, string> LastEnvironment { get; private set; } = new Dictionary<string, string>();
 
-    /// <summary>Registers stdout (exit 0) for the exact <paramref name="exe"/> + <paramref name="args"/> pair.</summary>
-    public FakeProcessRunner WithSuccess(string exe, string args, string stdout)
+    /// <summary>Registers stdout and stderr (exit 0) for the exact <paramref name="exe"/> + <paramref name="args"/> pair.</summary>
+    public FakeProcessRunner WithSuccess(
+        string exe,
+        string args,
+        string stdout,
+        string stderr = "")
     {
-        _responses[Key(exe, args)] = new ProcessResult(0, stdout, string.Empty);
+        _responses[Key(exe, args)] = new ProcessResult(0, stdout, stderr);
         return this;
     }
 
