@@ -64,7 +64,7 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
 
     public async IAsyncEnumerable<(AppRecord App, bool Error)> CheckAsync(AppRecord[] apps, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var index = await LoadIndexAsync(cancellationToken).ConfigureAwait(false);
+        using var index = await LoadIndexAsync(BrewIndexPath, logger, cancellationToken).ConfigureAwait(false);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         foreach (var record in apps)
@@ -79,13 +79,20 @@ public sealed partial class VersionedCliScanner(ILogger<VersionedCliScanner> log
         }
     }
 
-    private async Task<JsonDocument?> LoadIndexAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads Homebrew's package index from <paramref name="indexPath"/>, or from Homebrew's local copy when
+    /// it is <see langword="null"/>. Returns <see langword="null"/> when there is no readable index.
+    /// </summary>
+    internal static async Task<JsonDocument?> LoadIndexAsync(
+        string? indexPath,
+        ILogger logger,
+        CancellationToken cancellationToken)
     {
-        var path = BrewIndexPath
+        var path = indexPath
                    ?? FindBrewIndex(MacApplicationsScanner.ResolveBrewApiCacheDir(), RuntimeInformation.OSArchitecture == Architecture.Arm64);
         if (path is null || !File.Exists(path))
         {
-            logger.LogDebug("No Homebrew package index found, versioned CLI tools stay unchecked");
+            logger.LogDebug("No Homebrew package index found, CLI tools stay unchecked");
             return null;
         }
 
