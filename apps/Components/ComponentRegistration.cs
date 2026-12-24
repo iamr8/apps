@@ -12,6 +12,7 @@ using apps.Components.Python;
 using apps.Components.VersionedCli;
 using apps.Components.VsCode;
 using apps.Components.Windows;
+using apps.Components.Zed;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -33,6 +34,7 @@ public static class ComponentRegistration
         services.AddGo();
         services.AddDocker();
         services.AddVsCode();
+        services.AddZed();
         services.AddJetBrains();
         services.AddMacOs();
         services.AddWindows();

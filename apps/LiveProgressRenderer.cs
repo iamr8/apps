@@ -26,6 +26,9 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     private static readonly string[] SpinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
     private const string Dash = "—";
+    private const int MaxNamedSlowScanners = 2;
+
+    private static readonly TimeSpan SlowScannerThreshold = TimeSpan.FromSeconds(5);
 
     // Text of the current single-line status (scan or check progress).
     // Empty means no active line is displayed.
@@ -33,7 +36,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
 
     private readonly Stopwatch _phaseStopwatch = new();
     private readonly Stopwatch _checklistStopwatch = new();
-    private string _checklistHeading = "";
+    private ChecklistPhase _checklistPhase;
     private string[] _renderedChecklist = [];
     private int _spinnerFrame;
     private bool _checklistVisible;
@@ -67,7 +70,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
                 _checklistOrder.Add(scanner.Name);
             }
 
-            _checklistHeading = "Scanning";
+            _checklistPhase = ChecklistPhase.Scanning;
             _spinnerFrame = 0;
             _checklistVisible = true;
             _checklistStopwatch.Restart();
@@ -84,7 +87,6 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             var totals = groups.ToDictionary(g => g.Scanner.Name, g => g.Total, StringComparer.Ordinal);
             foreach (var row in _checklistRows.Values)
             {
-                row.CheckStarted = true;
                 row.CheckTotal = totals.GetValueOrDefault(row.Scanner.Name);
                 row.State = row.ScanFailed
                     ? ChecklistProgressState.Failed
@@ -93,7 +95,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
                         : ChecklistProgressState.Waiting;
             }
 
-            _checklistHeading = "Checking";
+            _checklistPhase = ChecklistPhase.Checking;
             _phaseStopwatch.Restart();
             RenderChecklist();
         }
@@ -157,7 +159,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
     {
         lock (_lock)
         {
-            _checklistHeading = "Scan complete";
+            _checklistPhase = ChecklistPhase.ScanComplete;
             RenderChecklist();
         }
     }
@@ -172,7 +174,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
                 row.State = ChecklistProgressState.Completed;
             }
 
-            _checklistHeading = "Scan complete";
+            _checklistPhase = ChecklistPhase.ScanComplete;
             FinalizeChecklist();
         }
     }
@@ -190,8 +192,8 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         }
     }
 
-    /// <summary>Updates one scanner's completed check, update, unchecked, and failure counts.</summary>
-    public void RenderCheckProgress(string scannerName, bool updateAvailable, bool failed, bool isUnchecked = false)
+    /// <summary>Updates one scanner's completed check, update, and failure counts.</summary>
+    public void RenderCheckProgress(string scannerName, bool updateAvailable, bool failed)
     {
         lock (_lock)
         {
@@ -203,7 +205,6 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             row.Checked++;
             row.Updates += updateAvailable ? 1 : 0;
             row.Failures += failed ? 1 : 0;
-            row.Unchecked += isUnchecked ? 1 : 0;
             if (row.Checked >= row.CheckTotal)
             {
                 row.State = row.ScanFailed || row.Failures > 0
@@ -232,7 +233,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
                     : ChecklistProgressState.Completed;
             }
 
-            _checklistHeading = "Completed";
+            _checklistPhase = ChecklistPhase.Completed;
             FinalizeChecklist();
         }
     }
@@ -488,7 +489,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         }
         else
         {
-            foreach (var line in BuildChecklistLines(int.MaxValue))
+            foreach (var line in BuildChecklistLines(int.MaxValue, _phaseStopwatch.Elapsed))
             {
                 Console.Error.WriteLine(line);
             }
@@ -506,7 +507,7 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
             return;
         }
 
-        var lines = BuildChecklistLines(GetConsoleWidth());
+        var lines = BuildChecklistLines(GetConsoleWidth(), _phaseStopwatch.Elapsed);
         Console.Error.Write(BuildChecklistFrame(_renderedChecklist, lines));
         _renderedChecklist = lines;
     }
@@ -534,76 +535,66 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         }
     }
 
-    internal string[] BuildChecklistLines(int width)
+    /// <summary>Builds the status line for all scanners, then one row for each scanner that failed.</summary>
+    /// <param name="width">The number of columns a line can use.</param>
+    /// <param name="phaseElapsed">The time since the scan or check stage started.</param>
+    internal string[] BuildChecklistLines(int width, TimeSpan phaseElapsed)
     {
-        var elapsed = _checklistStopwatch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture);
-        var heading = $"{_checklistHeading} [{elapsed}s]";
-        var lines = new string[_checklistOrder.Count + 2];
-        lines[0] = TruncateChecklistText(heading, width);
-        lines[1] = "";
+        var rows = _checklistOrder.Select(name => _checklistRows[name]).ToArray();
 
-        for (var i = 0; i < _checklistOrder.Count; i++)
+        return
+        [
+            FormatChecklistStatus(rows, width, phaseElapsed),
+            .. rows.Where(r => r.ScanFailed || r.Failures > 0).Select(r => FormatFailedRow(r, width))
+        ];
+    }
+
+    private string FormatChecklistStatus(ChecklistRow[] rows, int width, TimeSpan phaseElapsed)
+    {
+        var elapsed = $"[{_checklistStopwatch.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s]";
+        if (_checklistPhase is ChecklistPhase.ScanComplete or ChecklistPhase.Completed)
         {
-            lines[i + 2] = FormatChecklistRow(_checklistRows[_checklistOrder[i]], width);
+            var heading = _checklistPhase == ChecklistPhase.Completed ? "Completed" : "Scan complete";
+            return TruncateChecklistText($"{heading} {elapsed}", width);
         }
 
-        return lines;
-    }
-
-    private string FormatChecklistRow(ChecklistRow row, int width)
-    {
-        var indicator = row.State switch
+        var status = _checklistPhase == ChecklistPhase.Scanning
+            ? $"Scanning… {rows.Sum(r => r.Discovered)} found"
+            : $"Checking… {rows.Sum(r => r.Checked)}/{rows.Sum(r => r.CheckTotal)}";
+        var updates = rows.Sum(r => r.Updates);
+        if (updates > 0)
         {
-            ChecklistProgressState.Waiting => AnsiStyle.DarkGray("[ ]"),
-            ChecklistProgressState.Scanning => AnsiStyle.White($"[{SpinnerFrames[_spinnerFrame]}]"),
-            ChecklistProgressState.Checking => AnsiStyle.Yellow($"[{SpinnerFrames[_spinnerFrame]}]"),
-            ChecklistProgressState.Completed => AnsiStyle.Green("[✓]"),
-            ChecklistProgressState.Failed => AnsiStyle.Red("[!]"),
-            _ => throw new InvalidOperationException($"Unknown checklist state: {row.State}")
-        };
-        var text = row.Scanner.ProgressLabel + FormatChecklistDetails(row);
-        return indicator + " " + TruncateChecklistText(text, Math.Max(1, width - 4));
+            status += $" · {FormatCount(updates, "update")}";
+        }
+
+        if (phaseElapsed >= SlowScannerThreshold)
+        {
+            status += FormatSlowScanners(rows);
+        }
+
+        return $"{AnsiStyle.Cyan(SpinnerFrames[_spinnerFrame])} {TruncateChecklistText($"{status} {elapsed}", Math.Max(1, width - 2))}";
     }
 
-    private static string FormatChecklistDetails(ChecklistRow row)
+    private static string FormatSlowScanners(ChecklistRow[] rows)
     {
-        if (row.Discovered == 0 && row.State is ChecklistProgressState.Waiting or ChecklistProgressState.Scanning)
+        var running = rows
+            .Where(r => r.State is ChecklistProgressState.Scanning or ChecklistProgressState.Checking)
+            .Select(r => r.Scanner.ProgressLabel)
+            .ToArray();
+        if (running.Length == 0)
         {
             return "";
         }
 
-        var count = FormatCount(row.Discovered, row.Scanner.ProgressItemNoun);
-        if (!row.CheckStarted)
-        {
-            return $": {count}";
-        }
+        var more = running.Length > MaxNamedSlowScanners ? $" +{running.Length - MaxNamedSlowScanners}" : "";
+        return $" · waiting for {string.Join(", ", running.Take(MaxNamedSlowScanners))}{more}";
+    }
 
-        if (row.State == ChecklistProgressState.Checking)
-        {
-            return $": {count} · checking {row.Checked}/{row.CheckTotal}";
-        }
-
-        if (row.ScanFailed)
-        {
-            return $": {count} · scan failed";
-        }
-
-        if (row.Failures > 0 || row.Unchecked > 0)
-        {
-            var updates = row.Updates > 0 ? $" · {FormatCount(row.Updates, "update")}" : "";
-            var @unchecked = row.Unchecked > 0 ? $" · {row.Unchecked} unchecked" : "";
-            var failures = row.Failures > 0 ? $" · {FormatCount(row.Failures, "failure")}" : "";
-            return $": {count}{updates}{@unchecked}{failures}";
-        }
-
-        if (row.CheckTotal == 0)
-        {
-            return $": {count} · nothing to check";
-        }
-
-        return row.Updates > 0
-            ? $": {count} · {FormatCount(row.Updates, "update")}"
-            : $": {count} · up to date";
+    private static string FormatFailedRow(ChecklistRow row, int width)
+    {
+        var reason = row.ScanFailed ? "scan failed" : FormatCount(row.Failures, "failure");
+        var text = $"{row.Scanner.ProgressLabel}: {FormatCount(row.Discovered, row.Scanner.ProgressItemNoun)} · {reason}";
+        return $"{AnsiStyle.Red("[!]")} {TruncateChecklistText(text, Math.Max(1, width - 4))}";
     }
 
     /// <summary>
@@ -1188,6 +1179,14 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         return colonIdx > 0 ? afterPrefix[..colonIdx].ToString() : afterPrefix.ToString();
     }
 
+    private enum ChecklistPhase
+    {
+        Scanning,
+        ScanComplete,
+        Checking,
+        Completed
+    }
+
     private sealed class ChecklistRow(IScanner scanner)
     {
         public IScanner Scanner { get; } = scanner;
@@ -1197,8 +1196,6 @@ public sealed class LiveProgressRenderer(IEnumerable<IScanner> scanners)
         public int Checked { get; set; }
         public int Updates { get; set; }
         public int Failures { get; set; }
-        public int Unchecked { get; set; }
-        public bool CheckStarted { get; set; }
         public bool ScanFailed { get; set; }
     }
 }
