@@ -36,8 +36,8 @@ public sealed partial class MacApplicationsScanner(
     // Homebrew's own HOMEBREW_API_AUTO_UPDATE_SECS default, so a release is seen as soon as brew sees it.
     internal static readonly TimeSpan DefaultBrewCacheMaxAge = TimeSpan.FromSeconds(450);
 
-    // A normal refresh takes 2-7 s in total, so a download that needs longer means a slow server.
-    private const int BrewDownloadLimitSeconds = 8;
+    // The download normally takes about 0.5 s, so one that needs longer than this means a slow server.
+    private const int BrewDownloadLimitSeconds = 3;
 
     // Older data waits for the full download, so a connection that is always slow still gets new releases.
     private static readonly TimeSpan BrewDownloadLimitMaxAge = TimeSpan.FromHours(24);
@@ -663,6 +663,7 @@ public sealed partial class MacApplicationsScanner(
         var result = await runner.RunAsync(brewExe, "update --quiet", environment, cancellationToken).ConfigureAwait(false);
         if (result.Success)
         {
+            logger.LogDebug("'{Exe} update' succeeded: {Output}", brewExe, result.StandardError.Trim());
             return;
         }
 
@@ -682,7 +683,8 @@ public sealed partial class MacApplicationsScanner(
     /// </summary>
     /// <remarks>
     /// Killing <c>brew update</c> instead could interrupt its git rebase and break the Homebrew repository.
-    /// Retries are off because curl applies the limit to each try.
+    /// Retries are off because curl applies the limit to each try. The response headers go to stderr, so the log
+    /// shows which server answered a slow download.
     /// </remarks>
     private async Task<IReadOnlyDictionary<string, string>> CreateBrewDownloadLimitAsync(CancellationToken cancellationToken)
     {
@@ -694,7 +696,7 @@ public sealed partial class MacApplicationsScanner(
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(BrewCurlConfigPath)!);
-            await File.WriteAllTextAsync(BrewCurlConfigPath, $"max-time = {BrewDownloadLimitSeconds}\n", cancellationToken).ConfigureAwait(false);
+            await File.WriteAllTextAsync(BrewCurlConfigPath, $"max-time = {BrewDownloadLimitSeconds}\ndump-header = \"/dev/stderr\"\n", cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
