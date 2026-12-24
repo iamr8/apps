@@ -76,7 +76,7 @@ public sealed class AppRecord(DiscoveredApp app)
     /// </remarks>
     public bool UpdateAvailable =>
         App.LatestVersion?.StartsWith("sha256:", StringComparison.Ordinal) == true
-        || VersionComparer.IsNewer(App.InstalledVersion, App.LatestVersion);
+        || IsOutdated(App);
 
     /// <summary>
     /// <see langword="true"/> when this app or any of its sub-apps has a newer version available.
@@ -86,8 +86,21 @@ public sealed class AppRecord(DiscoveredApp app)
     public bool HasUpdate =>
         UpdateAvailable
         || (App.SubApps is { Count: > 0 } subApps
-            && subApps.Any(s => VersionComparer.IsNewer(s.InstalledVersion, s.LatestVersion)));
+            && subApps.Any(IsOutdated));
 
     /// <summary>Creates an <see cref="AppRecord"/> from a <see cref="App"/>.</summary>
     public static AppRecord From(KeyValuePair<string, DiscoveredApp> kvp) => new(kvp.Value);
+
+    /// <summary>
+    /// Compares the versions. Some apps show a shortened version (<c>1.219.1</c>) and keep the full one
+    /// (<c>1.219.1.1</c>) as their build number, so a latest version equal to that build number is installed already.
+    /// </summary>
+    private static bool IsOutdated(DiscoveredApp app)
+    {
+        var fullVersionInstalled = app.InstalledBuildNumber is { } build
+            && build == app.LatestVersion
+            && build.StartsWith(app.InstalledVersion + ".", StringComparison.Ordinal);
+
+        return !fullVersionInstalled && VersionComparer.IsNewer(app.InstalledVersion, app.LatestVersion);
+    }
 }

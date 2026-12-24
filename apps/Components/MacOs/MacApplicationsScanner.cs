@@ -626,6 +626,7 @@ public sealed partial class MacApplicationsScanner(
             BundleId = cask.Token,
             Attribute = AppAttribute.App | AppAttribute.MacApp | AppAttribute.HomebrewCask,
             InstalledVersion = installedVersion,
+            InstalledBuildNumber = sameBundle ? app.InstalledBuildNumber : null,
             LatestVersion = cask.LatestVersion,
             Description = cask.Description,
             Path = cask.Artifacts?.FirstOrDefault(c => c.App?.Length > 0)?.Target ?? app.Path,
