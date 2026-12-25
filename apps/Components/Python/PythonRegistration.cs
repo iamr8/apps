@@ -9,8 +9,8 @@ public static class PythonRegistration
     public static IServiceCollection AddPython(this IServiceCollection services)
     {
         services.AddCheckerClient("python-org", "https://www.python.org", 2);
-        services.AddCheckerClient("endoflife", "https://endoflife.date", 2);
-        services.AddCheckerClient("pypi", "https://pypi.org", 16);
+        services.AddCheckerClient("endoflife", "https://endoflife.date", 2, useETags: true);
+        services.AddCheckerClient("pypi", "https://pypi.org", 16, useETags: true);
 
         services.AddSingleton<IScanner, PythonScanner>();
         return services;

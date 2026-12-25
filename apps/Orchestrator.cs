@@ -12,6 +12,7 @@ public sealed class Orchestrator(
     ScanOrchestrator scanner,
     CheckOrchestrator checker,
     CheckCache checkCache,
+    HttpResponseStore responseStore,
     PinManager pinManager,
     LiveProgressRenderer renderer,
     ILogger<Orchestrator> logger)
@@ -78,6 +79,7 @@ public sealed class Orchestrator(
         await checkCache.LoadAsync(cancellationToken).ConfigureAwait(false);
         var (totalChecked, totalUpdates, errors) = await checker.CheckAsync(resolved, options.Refresh, cancellationToken).ConfigureAwait(false);
         await checkCache.SaveAsync(cancellationToken).ConfigureAwait(false);
+        responseStore.Prune();
 
         // TODO: run the OSV security audit stage over `resolved` here once wired.
 

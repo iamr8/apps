@@ -80,6 +80,9 @@ public sealed class CaskBundleIndex(
         {
             using var client = httpClientFactory.CreateClient("homebrew-api");
             using var request = new HttpRequestMessage(HttpMethod.Get, "/api/cask.json");
+
+            // The catalog is large, and this class already keeps the ETag with the small part it needs.
+            request.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true };
             if (stored?.ETag is { Length: > 0 } etag && EntityTagHeaderValue.TryParse(etag, out var tag))
             {
                 request.Headers.IfNoneMatch.Add(tag);

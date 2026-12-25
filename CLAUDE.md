@@ -43,6 +43,8 @@ in `~/.local/share/apps/cache.json` (see `adr/01-caching-design.md`); the outdat
   (per-client request gate) and retries transient `429` / `5xx` responses (up to 3 attempts) honouring `Retry-After`.
 - **`SocketsHttpHandler` per named client** — `PooledConnectionLifetime = 2 min`, `PooledConnectionIdleTimeout = 90 s`,
   `EnableMultipleHttp2Connections = true`, `AutomaticDecompression = GZip | Brotli`.
+- **ETags** — pass `useETags: true` to `AddCheckerClient` when the source sends an `ETag`. `ETagHandler` then reuses
+  the stored body on a `304`.
 
 ## CLI Usage
 
