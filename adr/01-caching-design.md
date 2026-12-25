@@ -3,6 +3,7 @@
 > Status: steps 1 and 2 implemented (cache file, gate in `CheckOrchestrator`, `--refresh`, keys for
 > macOS apps, .NET, NuGet, npm, VS Code, Chrome, Go, JetBrains and Python). The self-update cache is open. This revision adds run measurements, a
 > survey of the current checkers, and a survey of how similar tools cache update checks.
+> Revised on 2026-12-25: three age limits instead of a 12 h soft TTL, and ETag requests.
 
 ## Goal
 
@@ -76,18 +77,28 @@ update-notifier overwrites the stored `current` with the installed version and c
 ([update-notifier.js](https://github.com/sindresorhus/update-notifier/blob/012a61df21bed8b13043da732d4ed15404b78b03/update-notifier.js#L116-L126)).
 gh and Homebrew do the same.
 
-## Freshness: soft and hard TTL
+## Freshness: three age limits
 
-Each entry stores `checked_at`. Two limits apply:
+Each entry stores `checked_at`. Its age decides what a run does:
 
 | Entry age | Behavior |
 |---|---|
-| `age < soft TTL` | Fresh. Use the cached `latest`. No HTTP. |
-| `soft TTL ≤ age < hard TTL` | Stale. Check over HTTP. If the check fails, use the cached `latest` and mark the row as stale. |
-| `age ≥ hard TTL` | Expired. Drop the entry and treat it as a miss. |
+| under 10 min | Fresh. Use the cached `latest`. No HTTP. |
+| 10 min to 6 h | Aging. Check over HTTP, but the check stage waits at most 2 s for all aging entries. A late answer is dropped, and the row shows the cached `latest` with its age. |
+| 6 h to 7 days | Stale. Check over HTTP and wait. If the check fails, use the cached `latest` and mark the row as stale. |
+| 7 days or more | Expired. Drop the entry and treat it as a miss. |
 
-- Proposed values: soft TTL 12 h (the VS Code extension update interval), hard TTL
-  7 days (Renovate's `cacheHardTtlMinutes` default and Homebrew's API stale limit).
+- The first version used a soft TTL of 12 h (6 h for "not found") and made no request before it. On
+  2026-12-25 that hid a release: Wappalyzer 6.12.15 was cached at 23:56, 6.12.16 came out at 00:51,
+  and the runs at 09:28 and 09:47 did not list it. A shorter TTL only makes this window smaller.
+- The cache exists to remove the slow tail, not to remove requests. In the 77 December runs with 60 or
+  more requests, 98.3% of 8,775 requests finished in 1 s and 99.8% in 2 s. Only 12 runs had a request
+  over 2 s. So a run asks again, and the 2 s limit cuts the tail.
+- 10 min covers repeated runs. It also keeps the 3-4 GitHub API requests per run below the limit of
+  60 per hour.
+- An entry that was late keeps its old `checked_at`. A source that is always slow is therefore
+  waited for once its entry is 6 h old.
+- A new release can still stay hidden for up to 10 min, or up to 6 h when its source is late on every run.
 - This is the soft/hard pattern of Renovate's
   [`withCache`](https://github.com/renovatebot/renovate/blob/6f40b393556806142a9338bc6706344582f8aa6b/lib/util/cache/package/with-cache.ts#L118-L173)
   and Homebrew's ["falling back to cached version"](https://github.com/Homebrew/brew/blob/58900d567224df37668523db54af9ba703e98c0d/Library/Homebrew/api.rb#L146-L164).
@@ -99,9 +110,8 @@ Each entry stores `checked_at`. Two limits apply:
   oh-my-zsh stamps the time even on a network error and then waits a full period
   ([check_for_upgrade.sh](https://github.com/ohmyzsh/ohmyzsh/blob/4f609c7c463d944971b384cae7d4d3d199bbf907/tools/check_for_upgrade.sh#L213-L239)),
   so the next try comes a full period late.
-- "Not found" results get their own, shorter soft TTL (proposal: 6 h). These are a cask 404,
-  an iTunes lookup with no result, or a Chrome extension with no update data. The result is still
-  a remote fact, so caching it is safe. It removes the repeated 404s.
+- "Not found" results use the same limits. These are a cask 404, an iTunes lookup with no result, or a
+  Chrome extension with no update data. The result is still a remote fact, so caching it is safe.
 - Errors are never cached. A timeout, a 5xx or a 429 never writes an entry.
 - The self-update check caches the latest `apps` release for 24 h, as gh
   ([update.go](https://github.com/cli/cli/blob/46f1565c7f32772bc99abba1602d2919135b154e/internal/update/update.go#L92-L97)),
@@ -175,6 +185,7 @@ the same small set of fields: `LatestVersion`, plus `LatestBuildNumber` (Sparkle
 
 1. For each scanner group, look up every app in the cache.
 2. On a fresh hit, fill the fields from the cache and report the app as checked. No call to the scanner.
+   Aging entries go to the scanner in their own `CheckAsync` call, which the 2 s limit can cancel.
 3. On a miss or a stale entry, pass only these apps to the scanner's `CheckAsync`. Batched checkers
    (JetBrains per IDE build, VS Code in chunks of 20, the .NET releases index) still batch the misses.
 4. Write successful results back to the in-memory cache. Fall back to stale values for errors.
@@ -206,20 +217,36 @@ vertical slices.
 SQLite was rejected: it adds a native dependency and AOT work, and a few hundred rows do not need
 queries or partial writes.
 
-## Conditional requests (ETag): deferred
+## Conditional requests (ETag)
 
-- GitHub leaves a `304` out of the rate limit only when the request is authenticated
-  ([REST best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)).
-  `apps` sends no token, so a 304 saves bandwidth but not rate limit.
-- A conditional request still makes the round trip, and the round trip is the slow part
-  (the cold GitHub redirect).
-- Later, if rate limits become a problem: a Docker Hub manifest `HEAD` does not count against the
-  pull limit ([Docker docs](https://docs.docker.com/docker-hub/usage/pulls/)).
+A run now asks most sources every time, so unchanged responses should not be downloaded again.
+`ETagHandler` sits in the HTTP client pipeline, so no scanner knows about it:
+
+- It stores the body and the `ETag` of a `200` in `~/.local/share/apps/http-cache/`, one file per client and
+  URL. The next request sends `If-None-Match`
+  ([RFC 9110, section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)). On a `304`, the
+  scanner gets the stored body as a `200`.
+- A client opts in with `useETags: true` in `AddCheckerClient`. The sources that support it are the Homebrew API,
+  GitHub (site, API and raw files), NuGet, the .NET release index, PyPI, endoflife.date, and most Sparkle and
+  Electron feeds. Chrome, iTunes, npm, Docker Hub, JetBrains, Go, python.org and Zed send no `ETag`.
+- NuGet and the .NET release index send the `ETag` without quotes, which
+  [section 8.8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3) does not allow. The raw value is stored
+  and sent back unchanged.
+- Requests with an `Authorization` header are not stored, and `no-store` is respected on both sides
+  ([RFC 9111, section 5.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2)). File names are hashes, so this
+  store does not write a feed URL to disk. The keys in `cache.json` and the logs do hold feed URLs.
+- The list of `apps` releases is requested with `no-store`. It names the binary that `--upgrade` installs with `sudo`,
+  so it must not come from a file that any program of the user can change.
+- A file that no run used for 30 days is deleted.
+
+Measured with `--refresh`: 75 of 159 requests get a `304`. The gain is download size. The time is about the
+same, because a conditional request still makes the round trip. GitHub also counts a `304` against the rate
+limit when the request has no token
+([REST best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)).
 
 ## Tiered TTL: not now
 
-Start with one soft TTL for found results and one for "not found". Add per-component values only
-if measurement shows a need.
+All components share the same age limits. Add per-component values only if measurement shows a need.
 
 ## Prior art
 
@@ -236,7 +263,7 @@ if measurement shows a need.
 
 ## Open questions
 
-1. TTL values: soft 12 h, hard 7 days, "not found" 6 h, self-update 24 h. Are these right?
+1. Is 24 h right for the self-update check?
 2. Is `--refresh` enough, or do we also want an environment variable that turns
    the cache off (as `NO_UPDATE_NOTIFIER` or `DENO_NO_UPDATE_CHECK` do)?
 

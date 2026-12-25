@@ -12,10 +12,13 @@ public enum CacheState
     /// <summary>No usable entry: none stored, older than the hard TTL, or dated in the future.</summary>
     Missing,
 
-    /// <summary>Younger than the soft TTL. Use it without a network check.</summary>
+    /// <summary>Younger than <see cref="CheckCache.FreshFor"/>. Use it without a network check.</summary>
     Fresh,
 
-    /// <summary>Older than the soft TTL. Check again, and fall back to it only when the check fails.</summary>
+    /// <summary>Between the two limits. Check again, and use it when the check fails or takes too long.</summary>
+    Aging,
+
+    /// <summary>Older than <see cref="CheckCache.WaitAfter"/>. Check again and wait, and use it only when the check fails.</summary>
     Stale
 }
 
@@ -37,12 +40,12 @@ public sealed record CachedCheck(
 /// <remarks>
 /// The file is read once before the check stage and written once after it, so nothing touches the
 /// disk while checks run. Lookups and records can come from concurrent check groups.
-/// See <c>adr/01-caching-design.md</c> for the TTL values.
+/// See <c>adr/01-caching-design.md</c> for the age limits.
 /// </remarks>
 public sealed class CheckCache
 {
-    internal static readonly TimeSpan FoundSoftTtl = TimeSpan.FromHours(12);
-    internal static readonly TimeSpan NotFoundSoftTtl = TimeSpan.FromHours(6);
+    internal static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan WaitAfter = TimeSpan.FromHours(6);
     internal static readonly TimeSpan HardTtl = TimeSpan.FromDays(7);
 
     private const int Schema = 1;
@@ -127,8 +130,12 @@ public sealed class CheckCache
             return (CacheState.Missing, null);
         }
 
-        var softTtl = entry.Latest is null ? NotFoundSoftTtl : FoundSoftTtl;
-        return (age < softTtl ? CacheState.Fresh : CacheState.Stale, entry);
+        var state = age < FreshFor
+            ? CacheState.Fresh
+            : age < WaitAfter
+                ? CacheState.Aging
+                : CacheState.Stale;
+        return (state, entry);
     }
 
     /// <summary>Stores a successful check result, dated now.</summary>

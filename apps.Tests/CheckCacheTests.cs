@@ -3,7 +3,7 @@ using apps.Tests.Fakes;
 namespace apps.Tests;
 
 /// <summary>
-/// Covers <see cref="CheckCache"/>: soft and hard TTL rules, the clock guard, and the load and
+/// Covers <see cref="CheckCache"/>: the age limits, the clock guard, and the load and
 /// atomic save of the cache file. Each test uses its own temp folder and a fake clock.
 /// </summary>
 public sealed class CheckCacheTests
@@ -28,30 +28,23 @@ public sealed class CheckCacheTests
     }
 
     [Test]
-    public async Task Lookup_FoundEntryYoungerThan12Hours_IsFresh()
+    [Arguments(9, CacheState.Fresh)]
+    [Arguments(11, CacheState.Aging)]
+    [Arguments(359, CacheState.Aging)]
+    [Arguments(361, CacheState.Stale)]
+    public async Task Lookup_StateFollowsAge(int ageMinutes, CacheState expected)
     {
-        // Breaks if the soft TTL for found results is ignored or shorter than 12 h.
+        // Breaks if the 10 min limit (no request) or the 6 h limit (wait for the source) moves or is ignored.
         var clock = new FakeTimeProvider(Start);
         var cache = new CheckCache(_file, "1.0.0", clock);
-        cache.Record("k", "2.0", null, null);
+        cache.Record("found", "2.0", null, null);
+        cache.Record("missing", null, null, null);
 
-        clock.Now = Start.AddHours(11);
-        var (state, entry) = cache.Lookup("k");
+        clock.Now = Start.AddMinutes(ageMinutes);
 
-        await Assert.That(state).IsEqualTo(CacheState.Fresh);
-        await Assert.That(entry!.Latest).IsEqualTo("2.0");
-    }
-
-    [Test]
-    public async Task Lookup_FoundEntry13HoursOld_IsStale()
-    {
-        var clock = new FakeTimeProvider(Start);
-        var cache = new CheckCache(_file, "1.0.0", clock);
-        cache.Record("k", "2.0", null, null);
-
-        clock.Now = Start.AddHours(13);
-
-        await Assert.That(cache.Lookup("k").State).IsEqualTo(CacheState.Stale);
+        await Assert.That(cache.Lookup("found").State).IsEqualTo(expected);
+        await Assert.That(cache.Lookup("found").Entry!.Latest).IsEqualTo("2.0");
+        await Assert.That(cache.Lookup("missing").State).IsEqualTo(expected);
     }
 
     [Test]
@@ -67,21 +60,6 @@ public sealed class CheckCacheTests
 
         clock.Now = Start.AddDays(8);
         await Assert.That(cache.Lookup("k").State).IsEqualTo(CacheState.Missing);
-    }
-
-    [Test]
-    public async Task Lookup_NotFoundEntry7HoursOld_IsStale_WhileFoundEntryIsFresh()
-    {
-        // Breaks if "not found" entries share the 12 h soft TTL instead of 6 h.
-        var clock = new FakeTimeProvider(Start);
-        var cache = new CheckCache(_file, "1.0.0", clock);
-        cache.Record("found", "2.0", null, null);
-        cache.Record("missing", null, null, null);
-
-        clock.Now = Start.AddHours(7);
-
-        await Assert.That(cache.Lookup("missing").State).IsEqualTo(CacheState.Stale);
-        await Assert.That(cache.Lookup("found").State).IsEqualTo(CacheState.Fresh);
     }
 
     [Test]

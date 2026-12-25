@@ -58,6 +58,39 @@ public sealed class ConcurrencyHelperTests
     }
 
     [Test]
+    public async Task WhenAll_Cancelled_EndsOnlyAfterItsProducersEnd()
+    {
+        // Breaks if a cancelled enumeration returns while producers still run: a late one could then
+        // overwrite the cached version that the check stage falls back to.
+        using var cts = new CancellationTokenSource();
+        var cancelSeen = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var producerEnded = false;
+
+        var enumeration = Task.Run(async () =>
+        {
+            await foreach (var _ in new[] { 1 }.WhenAll<int, int>(Producer, cts.Token))
+            {
+            }
+        });
+        await cts.CancelAsync();
+        await cancelSeen.Task;
+        var endedEarly = await Task.WhenAny(enumeration, Task.Delay(100)) == enumeration;
+        release.SetResult();
+
+        await Assert.That(async () => await enumeration).Throws<OperationCanceledException>();
+        await Assert.That(endedEarly).IsFalse();
+        await Assert.That(producerEnded).IsTrue();
+
+        async Task Producer(int item, ChannelWriter<int> writer, CancellationToken ct)
+        {
+            await using var registration = ct.Register(() => cancelSeen.TrySetResult());
+            await release.Task;
+            producerEnded = true;
+        }
+    }
+
+    [Test]
     public async Task WhenAll_FaultingProducer_DoesNotDeadlock_OthersStillSurface()
     {
         var input = new[] { 1, 2, 3 };

@@ -42,8 +42,9 @@ apps -u, --upgrade      # update apps itself; add --pre for pre-releases
 apps -v, --version      # show the version
 ```
 
-The latest version found for each item is cached for 12 hours (6 hours when nothing was found) in
-`~/.local/share/apps/cache.json`. Logs are in `~/.local/share/apps/log/`.
+The latest version found for each item is cached in `~/.local/share/apps/cache.json`. A result younger than
+10 minutes is reused. After that, `apps` asks the source again, and uses the cached result only when the source
+fails or is slow. Logs are in `~/.local/share/apps/log/`.
 
 ## Build from source
 
