@@ -126,7 +126,7 @@ public sealed class CheckOrchestratorTests
         var clock = new FakeTimeProvider(Start);
         var cache = NewCache(clock);
         cache.Record("S|app", "1.1", null, null);
-        clock.Now = Start.AddHours(1);
+        clock.Now = Start.AddMinutes(5);
         var scanner = CachingScanner(record =>
         {
             record.App.LatestVersion = "9.9";
@@ -289,12 +289,136 @@ public sealed class CheckOrchestratorTests
     }
 
     [Test]
+    public async Task CheckAsync_AgingEntry_UsesTheNewAnswerWhenItArrivesInTime()
+    {
+        // Breaks if an entry older than 10 min is shown without asking the source: a new release then stays hidden.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "6.12.15", null, null);
+        clock.Now = Start.AddHours(1);
+        var scanner = CachingScanner(record =>
+        {
+            record.App.LatestVersion = "6.12.16";
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "6.12.15");
+
+        var (_, updates, _) = await BuildOrchestrator(cache, Timeout.InfiniteTimeSpan, scanner).CheckAsync([record]);
+
+        await Assert.That(updates).IsEqualTo(1);
+        await Assert.That(record.CheckedAt).IsNull();
+        await Assert.That(cache.Lookup("S|app").Entry).IsEqualTo(new CachedCheck("6.12.16", null, null, Start.AddHours(1)));
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task CheckAsync_AgingEntry_UsesTheSavedValueWhenTheSourceIsLate(bool reportsCancelAsError)
+    {
+        // Breaks if a late source blocks the run, counts as a failed check, or gets a new check time.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "2.0", null, null);
+        clock.Now = Start.AddHours(1);
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name,
+            OnCheckAsync = async (record, token) =>
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+                catch (OperationCanceledException) when (reportsCancelAsError)
+                {
+                }
+
+                return (record, true);
+            },
+        };
+        var record = Record(scanner, "app", "1.0");
+
+        var result = await BuildOrchestrator(cache, TimeSpan.FromMilliseconds(20), scanner).CheckAsync([record]);
+
+        await Assert.That(result).IsEqualTo((1, 1, 0));
+        await Assert.That(record.App.LatestVersion).IsEqualTo("2.0");
+        await Assert.That(record.CheckedAt).IsEqualTo(Start);
+        await Assert.That(record.IsStale).IsFalse();
+        await Assert.That(cache.Lookup("S|app").Entry!.CheckedAt).IsEqualTo(Start);
+    }
+
+    [Test]
+    public async Task CheckAsync_StaleAndNewItems_AreWaitedForAfterTheLimit()
+    {
+        // Breaks if the limit also cuts items with no usable saved value. "aging" is cut first, and only then can the others finish.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|stale", "2.0", null, null);
+        clock.Now = Start.AddHours(6);
+        cache.Record("S|aging", "2.0", null, null);
+        clock.Now = Start.AddHours(7);
+        var limitReached = new TaskCompletionSource();
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name,
+            OnCheckAsync = async (record, token) =>
+            {
+                if (record.App.Name == "aging")
+                {
+                    await using var registration = token.Register(() => limitReached.TrySetResult());
+                    await Task.Delay(Timeout.Infinite, token);
+                }
+
+                await limitReached.Task.WaitAsync(token);
+                record.App.LatestVersion = "3.0";
+                return (record, false);
+            },
+        };
+        var records = new[] { Record(scanner, "stale", "1.0"), Record(scanner, "new", "1.0"), Record(scanner, "aging", "1.0") };
+
+        var result = await BuildOrchestrator(cache, TimeSpan.FromMilliseconds(20), scanner).CheckAsync(records);
+
+        await Assert.That(result).IsEqualTo((3, 3, 0));
+        await Assert.That(string.Join(", ", records.Select(r => r.App.LatestVersion))).IsEqualTo("3.0, 3.0, 2.0");
+    }
+
+    [Test]
+    public async Task CheckAsync_CancelledRun_Throws()
+    {
+        // Breaks if a user's Ctrl+C is taken for the limit and the run goes on with saved values.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "2.0", null, null);
+        clock.Now = Start.AddHours(1);
+        using var cts = new CancellationTokenSource();
+        var scanner = new FakeScanner
+        {
+            Name = "S",
+            Kind = AppKind.App,
+            CacheKey = record => record.App.Name,
+            OnCheckAsync = async (record, token) =>
+            {
+                await cts.CancelAsync();
+                token.ThrowIfCancellationRequested();
+                return (record, false);
+            },
+        };
+
+        await Assert.That(async () => await BuildOrchestrator(cache, Timeout.InfiniteTimeSpan, scanner).CheckAsync([Record(scanner, "app", "1.0")], cancellationToken: cts.Token))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
     public async Task CheckAsync_Refresh_IgnoresFreshEntryAndRewritesIt()
     {
         var clock = new FakeTimeProvider(Start);
         var cache = NewCache(clock);
         cache.Record("S|app", "2.0", null, null);
-        clock.Now = Start.AddHours(1);
+        clock.Now = Start.AddMinutes(5);
         var scanner = CachingScanner(record =>
         {
             record.App.LatestVersion = "3.0";
@@ -308,7 +432,7 @@ public sealed class CheckOrchestratorTests
         await Assert.That(record.App.LatestVersion).IsEqualTo("3.0");
         var entry = cache.Lookup("S|app").Entry!;
         await Assert.That(entry.Latest).IsEqualTo("3.0");
-        await Assert.That(entry.CheckedAt).IsEqualTo(Start.AddHours(1));
+        await Assert.That(entry.CheckedAt).IsEqualTo(Start.AddMinutes(5));
     }
 
     [Test]
@@ -355,6 +479,12 @@ public sealed class CheckOrchestratorTests
 
     private static CheckOrchestrator BuildOrchestrator(CheckCache cache, params IScanner[] scanners) =>
         new(scanners, cache, new LiveProgressRenderer(scanners), NullLogger<CheckOrchestrator>.Instance);
+
+    private static CheckOrchestrator BuildOrchestrator(
+        CheckCache cache,
+        TimeSpan agingLimit,
+        params IScanner[] scanners) =>
+        new(scanners, cache, new LiveProgressRenderer(scanners), NullLogger<CheckOrchestrator>.Instance) { AgingLimit = agingLimit };
 
     // Never loaded or saved: the file path only has to be unique.
     private static CheckCache NewCache(TimeProvider clock) =>
