@@ -23,6 +23,9 @@ public sealed class FakeScanner : IScanner
     /// <summary>Optional transform applied to each record during <see cref="CheckAsync"/>; defaults to a no-op success.</summary>
     public Func<AppRecord, (AppRecord App, bool Error)>? OnCheck { get; init; }
 
+    /// <summary>Optional async check that gets the token of its <see cref="CheckAsync"/> call. Wins over <see cref="OnCheck"/>.</summary>
+    public Func<AppRecord, CancellationToken, Task<(AppRecord App, bool Error)>>? OnCheckAsync { get; init; }
+
     /// <summary>Optional cache key per record; <see langword="null"/> (the default) means "not cacheable".</summary>
     public Func<AppRecord, string?>? CacheKey { get; init; }
 
@@ -72,6 +75,12 @@ public sealed class FakeScanner : IScanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             CheckedNames.Add(record.App.Name);
+            if (OnCheckAsync is not null)
+            {
+                yield return await OnCheckAsync(record, cancellationToken);
+                continue;
+            }
+
             yield return OnCheck?.Invoke(record) ?? (record, false);
         }
 

@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json.Serialization;
@@ -71,9 +72,11 @@ public static class SelfUpdateChecker
         try
         {
             using var client = httpClientFactory.CreateClient("github-api");
-            var response = await client
-                .GetAsync($"/repos/{RepoOwner}/{RepoName}/releases?per_page=20", cancellationToken)
-                .ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"/repos/{RepoOwner}/{RepoName}/releases?per_page=20");
+
+            // The list names the binary that --upgrade installs with sudo, so it must never come from a user-writable file.
+            request.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true };
+            var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {

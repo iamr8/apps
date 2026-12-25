@@ -8,7 +8,7 @@ public static class AgentPluginsRegistration
     /// <summary>Adds the Claude Code, Codex and Copilot CLI plugin scanners.</summary>
     public static IServiceCollection AddAgentPlugins(this IServiceCollection services)
     {
-        services.AddCheckerClient("github-raw", "https://raw.githubusercontent.com", 10);
+        services.AddCheckerClient("github-raw", "https://raw.githubusercontent.com", 10, useETags: true);
 
         services.AddSingleton<IScanner, ClaudeCodePluginScanner>();
         services.AddSingleton<IScanner, CodexPluginScanner>();

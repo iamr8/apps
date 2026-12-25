@@ -21,7 +21,8 @@ public static class HttpClientRegistration
         /// Registers a named HttpClient with a dedicated <see cref="SocketsHttpHandler"/> and a
         /// Polly resilience pipeline that enforces per-client concurrency, retries transient errors
         /// (honouring <c>Retry-After</c> on 429 / 503), and applies a per-attempt timeout.
-        /// Forces HTTP/2 with fallback to HTTP/1.1.
+        /// Forces HTTP/2 with fallback to HTTP/1.1. With <paramref name="useETags"/>, unchanged responses
+        /// are not downloaded again (see <see cref="ETagHandler"/>).
         /// </summary>
         public void AddCheckerClient(
             string name,
@@ -29,9 +30,10 @@ public static class HttpClientRegistration
             int maxConnections,
             Action<HttpClient>? headers = null,
             int totalTimeoutSeconds = 15,
-            int attemptTimeoutSeconds = 10)
+            int attemptTimeoutSeconds = 10,
+            bool useETags = false)
         {
-            services.AddHttpClient(name, c =>
+            var client = services.AddHttpClient(name, c =>
                 {
                     if (baseUrl is not null)
                     {
@@ -51,8 +53,14 @@ public static class HttpClientRegistration
                     PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
                     EnableMultipleHttp2Connections = true,
                     AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli
-                })
-                .AddResilienceHandler($"checker-{name}", (builder, context) =>
+                });
+
+            if (useETags)
+            {
+                client.AddHttpMessageHandler(provider => new ETagHandler(name, provider.GetRequiredService<HttpResponseStore>()));
+            }
+
+            client.AddResilienceHandler($"checker-{name}", (builder, context) =>
                 {
                     // Resolved once per handler build; surfaces the real request behind each retry
                     // (the default resilience telemetry only logs an opaque "Operation Key: null").
