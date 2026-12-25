@@ -413,6 +413,34 @@ public sealed class CheckOrchestratorTests
     }
 
     [Test]
+    [Arguments("not on Marketplace", null, 0)]
+    [Arguments(null, "2.0", 1)]
+    public async Task CheckAsync_UncacheableResult_UsesTheSavedValueOnlyWhenTheLookupFailed(
+        string? noSourceReason,
+        string? expectedLatest,
+        int expectedUpdates)
+    {
+        // Breaks if an extension that left its marketplace still shows the update saved before that, or if a
+        // hidden lookup failure (no reason set) stops using the saved value.
+        var clock = new FakeTimeProvider(Start);
+        var cache = NewCache(clock);
+        cache.Record("S|app", "2.0", null, null);
+        clock.Now = Start.AddHours(1);
+        var scanner = CachingScanner(record =>
+        {
+            record.NoSourceReason = noSourceReason;
+            record.SkipCache = true;
+            return (record, false);
+        });
+        var record = Record(scanner, "app", "1.0");
+
+        var (_, updates, _) = await BuildOrchestrator(cache, Timeout.InfiniteTimeSpan, scanner).CheckAsync([record]);
+
+        await Assert.That(record.App.LatestVersion).IsEqualTo(expectedLatest);
+        await Assert.That(updates).IsEqualTo(expectedUpdates);
+    }
+
+    [Test]
     public async Task CheckAsync_Refresh_IgnoresFreshEntryAndRewritesIt()
     {
         var clock = new FakeTimeProvider(Start);
