@@ -225,7 +225,10 @@ public sealed class CheckOrchestrator(
         }
     }
 
-    /// <summary>Records a successful result, or uses the cached value when the check failed.</summary>
+    /// <summary>
+    /// Records a successful result, or uses the cached value when the check failed. An app that is known to
+    /// have no update source does not get it, because a version cached before it lost its source is wrong now.
+    /// </summary>
     private void RecordOrFallBack(AppRecord app, bool error, Dictionary<AppRecord, string> keys)
     {
         if (!keys.TryGetValue(app, out var key))
@@ -237,7 +240,7 @@ public sealed class CheckOrchestrator(
         {
             cache.Record(key, app.App.LatestVersion, app.App.LatestBuildNumber, app.App.Description);
         }
-        else if (cache.Lookup(key).Entry is { } fallback)
+        else if (app.NoSourceReason is null && cache.Lookup(key).Entry is { } fallback)
         {
             ApplyCached(app, fallback, stale: true);
         }
