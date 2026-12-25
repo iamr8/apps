@@ -121,7 +121,7 @@ public sealed class CheckOrchestrator(
 
         var keys = new Dictionary<AppRecord, string>();
         var misses = new List<AppRecord>(group.Apps.Length);
-        var aging = new List<AppRecord>();
+        var aging = new Dictionary<AppRecord, CachedCheck>();
         foreach (var app in group.Apps)
         {
             var key = group.Scanner.GetCacheKey(app);
@@ -142,7 +142,13 @@ public sealed class CheckOrchestrator(
                 continue;
             }
 
-            (!refresh && state == CacheState.Aging ? aging : misses).Add(app);
+            if (!refresh && state == CacheState.Aging)
+            {
+                aging.Add(app, entry!);
+                continue;
+            }
+
+            misses.Add(app);
         }
 
         await Task.WhenAll(
@@ -175,7 +181,7 @@ public sealed class CheckOrchestrator(
     /// </summary>
     private async Task CheckAgingAsync(
         IScanner scanner,
-        List<AppRecord> apps,
+        Dictionary<AppRecord, CachedCheck> apps,
         Dictionary<AppRecord, string> keys,
         ChannelWriter<(AppRecord App, bool Error)> writer,
         CancellationToken agingToken,
@@ -186,10 +192,10 @@ public sealed class CheckOrchestrator(
             return;
         }
 
-        var late = apps.ToHashSet();
+        var late = apps.Keys.ToHashSet();
         try
         {
-            await foreach (var (app, error) in scanner.CheckAsync(apps.ToArray(), agingToken).ConfigureAwait(false))
+            await foreach (var (app, error) in scanner.CheckAsync(apps.Keys.ToArray(), agingToken).ConfigureAwait(false))
             {
                 // A scanner may report the stopped request as a failed check. The app is late then.
                 if (error && agingToken.IsCancellationRequested)
@@ -214,7 +220,7 @@ public sealed class CheckOrchestrator(
 
         foreach (var app in late)
         {
-            ApplyCached(app, cache.Lookup(keys[app]).Entry!, stale: false);
+            ApplyCached(app, apps[app], stale: false);
             await writer.WriteAsync((app, false), cancellationToken).ConfigureAwait(false);
         }
     }

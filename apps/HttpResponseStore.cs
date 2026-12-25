@@ -11,7 +11,7 @@ public sealed record StoredResponse(string ETag, string? ContentType, byte[] Bod
 /// <summary>
 /// Keeps response bodies between runs, one file per request, in <c>~/.local/share/apps/http-cache/</c>.
 /// </summary>
-/// <remarks>File names are hashes, so a URL that holds a token is never written to disk.</remarks>
+/// <remarks>File names are hashes, so this store does not write the URL of a request to disk.</remarks>
 public sealed class HttpResponseStore
 {
     internal static readonly TimeSpan UnusedFor = TimeSpan.FromDays(30);
@@ -55,8 +55,14 @@ public sealed class HttpResponseStore
             using var reader = new BinaryReader(new MemoryStream(await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false)));
             var etag = reader.ReadString();
             var contentType = reader.ReadString();
-            var body = reader.ReadBytes(reader.ReadInt32());
-            return new StoredResponse(etag, contentType.Length > 0 ? contentType : null, body);
+            var length = reader.ReadInt32();
+            if (length != reader.BaseStream.Length - reader.BaseStream.Position)
+            {
+                _logger.LogWarning("Ignoring incomplete stored response {Path}", path);
+                return null;
+            }
+
+            return new StoredResponse(etag, contentType.Length > 0 ? contentType : null, reader.ReadBytes(length));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
         {
@@ -117,13 +123,20 @@ public sealed class HttpResponseStore
             return;
         }
 
-        var oldest = _timeProvider.GetUtcNow().UtcDateTime - UnusedFor;
-        foreach (var path in Directory.EnumerateFiles(_directory))
+        try
         {
-            if (File.GetLastWriteTimeUtc(path) < oldest)
+            var oldest = _timeProvider.GetUtcNow().UtcDateTime - UnusedFor;
+            foreach (var path in Directory.EnumerateFiles(_directory))
             {
-                DeleteQuietly(path);
+                if (File.GetLastWriteTimeUtc(path) < oldest)
+                {
+                    DeleteQuietly(path);
+                }
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not clean up stored responses in {Path}", _directory);
         }
     }
 

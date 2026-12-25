@@ -233,8 +233,10 @@ A run now asks most sources every time, so unchanged responses should not be dow
   [section 8.8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3) does not allow. The raw value is stored
   and sent back unchanged.
 - Requests with an `Authorization` header are not stored, and `no-store` is respected on both sides
-  ([RFC 9111, section 5.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2)). File names are hashes, so a
-  token in a feed URL is not written to disk.
+  ([RFC 9111, section 5.2](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2)). File names are hashes, so this
+  store does not write a feed URL to disk. The keys in `cache.json` and the logs do hold feed URLs.
+- The list of `apps` releases is requested with `no-store`. It names the binary that `--upgrade` installs with `sudo`,
+  so it must not come from a file that any program of the user can change.
 - A file that no run used for 30 days is deleted.
 
 Measured with `--refresh`: 75 of 159 requests get a `304`. The gain is download size. The time is about the

@@ -26,9 +26,21 @@ public static class ConcurrencyHelper
                 channel.Writer.TryComplete();
             }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
-        await foreach (var result in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        try
         {
-            yield return result;
+            await foreach (var result in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return result;
+            }
+        }
+        finally
+        {
+            // A cancelled reader stops at once. The producers have the same token, so they end soon too, and the
+            // caller can then change the items without a late producer writing to them.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await producerTask.ConfigureAwait(false);
+            }
         }
 
         await producerTask.ConfigureAwait(false);

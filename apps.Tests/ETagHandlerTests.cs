@@ -112,11 +112,15 @@ public sealed class ETagHandlerTests
     }
 
     [Test]
-    public async Task Get_DamagedFile_IsDownloadedAgain()
+    [Arguments(2)]
+    [Arguments(-1)]
+    public async Task Get_DamagedFile_IsDownloadedAgain(int keptBytes)
     {
-        // Breaks if a damaged file throws, or if its ETag is sent and the 304 then returns a broken body.
+        // Breaks if a damaged file throws, or if its ETag is sent and the 304 then returns a cut body.
         await GetAsync();
-        await File.WriteAllBytesAsync(Directory.GetFiles(_dir).Single(), [5, 1]);
+        var file = Directory.GetFiles(_dir).Single();
+        var content = await File.ReadAllBytesAsync(file);
+        await File.WriteAllBytesAsync(file, keptBytes < 0 ? content[..^1] : content[..keptBytes]);
 
         var (_, body, _) = await GetAsync();
 
@@ -140,6 +144,27 @@ public sealed class ETagHandlerTests
         _server.SentETags.Clear();
         await GetAsync(path: "/used");
         await Assert.That(_server.SentETags).IsEquivalentTo(new[] { "W/\"1\"" });
+    }
+
+    [Test]
+    public async Task Prune_UnreadableFolder_DoesNotThrow()
+    {
+        // Breaks if a problem with the store stops the run: Prune runs before the table is printed.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await GetAsync();
+        File.SetUnixFileMode(_dir, UnixFileMode.None);
+        try
+        {
+            await Assert.That(() => NewStore().Prune()).ThrowsNothing();
+        }
+        finally
+        {
+            File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     [Test]

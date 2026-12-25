@@ -39,6 +39,23 @@ public class SelfUpdateCheckerTests
     }
 
     [Test]
+    public async Task FetchLatestReleaseAsync_AsksForNoStore()
+    {
+        // Breaks if the release list may come from a file on disk: it names the download that --upgrade
+        // installs with sudo, and any program of the user can change that file.
+        var noStore = false;
+        var handler = new StubHttpMessageHandler().WithResponder("/repos/iamr8/apps/releases", request =>
+        {
+            noStore = request.Headers.CacheControl?.NoStore == true;
+            return new HttpResponseMessage { Content = new StringContent("[]") };
+        });
+
+        await SelfUpdateChecker.FetchLatestReleaseAsync(new StubHttpClientFactory(handler), "1.0.0", includePrerelease: false, CancellationToken.None);
+
+        await Assert.That(noStore).IsTrue();
+    }
+
+    [Test]
     public async Task FetchLatestReleaseAsync_ReadsReleaseListWithPrereleaseFlags()
     {
         // Breaks if the lookup still reads /releases/latest (which never returns a pre-release) or the
